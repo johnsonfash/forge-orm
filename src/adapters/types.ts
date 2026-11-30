@@ -164,6 +164,13 @@ export interface Adapter {
   executeGroupBy(node: any, model: any, opts?: ExecOpts): Promise<any[]>;
   executeInsert(node: any, model: any, opts?: ExecOpts): Promise<{ docs: any[]; count: number }>;
   executeUpdate(node: any, model: any, opts?: ExecOpts): Promise<{ doc?: any; count: number }>;
+  /**
+   * Several `updateMany` nodes on ONE model in one round trip, in order.
+   * Optional: an adapter without it gets the wrapper's fallback (the nodes
+   * one after another inside one transaction). Mongo sends a single ordered
+   * `bulkWrite`. Resolves to the total number of rows the filters matched.
+   */
+  executeUpdateBatch?(nodes: any[], model: any, opts?: ExecOpts): Promise<{ count: number }>;
   executeDelete(node: any, model: any, opts?: ExecOpts): Promise<{ doc?: any; count: number }>;
 
   // Post-fetch shaping — _count populates + relation hydration. Both adapters

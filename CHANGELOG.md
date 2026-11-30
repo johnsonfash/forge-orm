@@ -4,6 +4,25 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## 2.30.0 — `updateEach`: a bulk update with a different value per row; raw commands join the open transaction
+
+**`updateEach([{ where, data }, …])`** writes a computed value back to many
+rows in one call. Each item compiles exactly as `updateMany` does. On
+MongoDB it is ONE ordered `bulkWrite`; on SQL and IndexedDB the items run in
+order inside one transaction (joining an open one). Resolves to `{ count }`,
+the rows matched. Loops of "read, compute, write per row" no longer need a
+raw Mongo command to be one round trip. See `docs/BATCH.md`.
+
+**`$runCommandRaw` inside `$transaction`.** Called on the ambient `db`, it
+used to run outside the transaction (only the tx handle carried the
+session), so a batched `$inc` survived a rollback. It now joins the open
+transaction like every model call. And the tx handle's `$runCommandRaw`
+now decodes `{ $oid }` / `{ $date }` markers as the ambient one always did;
+before, they reached the server literally and matched nothing.
+
+Tests: `src/__tests__/update-each.spec.ts` (Mongo, Postgres, SQLite) and
+`regression-mongo-raw-session.ts`.
+
 ## 2.29.2 — forge bundles for the browser again
 
 An app that bundles forge for the browser (it runs there through the

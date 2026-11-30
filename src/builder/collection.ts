@@ -964,6 +964,51 @@ export class CollectionWrapper<
     return { count: r.count };
   }
 
+  /**
+   * Many `updateMany`s on this model — each with its OWN `where` and `data` —
+   * as one operation. Resolves to the total rows the filters matched.
+   *
+   * The shape every "write back a computed value per row" loop wants:
+   * marking import rows with their own validation errors, reconciling bank
+   * lines, settling payroll lines, `$inc`-ing several balances by different
+   * amounts. Written as a loop of `updateMany`/`update` that is one round trip
+   * per row; through this it is ONE on Mongo (a single ordered `bulkWrite`,
+   * on the ambient or passed session). Adapters without a native batch run the
+   * items in order inside one transaction (joining an open one), so the batch
+   * is all-or-nothing wherever transactions exist.
+   *
+   * Every item is compiled exactly as `updateMany` compiles it: strict-where
+   * checks, `updatedAt` stamping, atomic operators (`increment`, …), JSON
+   * coercion. Items run in array order, so a later item sees an earlier one's
+   * write.
+   */
+  async updateEach(
+    items: ReadonlyArray<{ where?: WhereInput<F>; data: IUpdate<F, R> }>,
+  ): Promise<{ count: number }> {
+    this._assertWritable('updateEach');
+    if (items.length === 0) return { count: 0 };
+    const mk = this._modelKey();
+    const nodes = items.map((it) => {
+      this._assertStrictWhere(it.where);
+      return this._coerceUpdateSet(buildUpdate(
+        mk, this.model,
+        { where: it.where, data: this._applyUpdatedAt(it.data), many: true },
+        schema as any,
+      ));
+    });
+    const batch = this.adapter.executeUpdateBatch?.bind(this.adapter);
+    if (batch) {
+      return batch(nodes, this.model, { session: this.session });
+    }
+    return runAtomic(this.adapter, this.session, async (s) => {
+      let count = 0;
+      for (const node of nodes) {
+        count += (await this.adapter.executeUpdate(node, this.model, { session: s })).count;
+      }
+      return { count };
+    });
+  }
+
   async upsert<A extends {
     where: WhereInput<F>;
     create: ICreate<F, R>;

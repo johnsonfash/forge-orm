@@ -979,7 +979,16 @@ function makeDb(
     if (adapter.kind !== 'mongo') {
       throw new Error('[forge] $runCommandRaw is Mongo-only. Use $queryRaw on SQL adapters.');
     }
-    return mongoDbOf(adapter).command(coerceExtendedJSON(command));
+    // Join the ambient transaction like every model call does. A raw
+    // command issued through the ambient `db` inside $transaction used to
+    // run OUTSIDE it (only the tx handle passed the session), so a batched
+    // `update` with many `$inc` statements could not be used to cut round
+    // trips without silently losing atomicity (Dallio load test 2026-11-30).
+    const open = currentSession(adapter);
+    return mongoDbOf(adapter).command(
+      coerceExtendedJSON(command),
+      open !== undefined ? ({ session: open } as any) : undefined,
+    );
   }
 
   function makeTx(session: unknown): ForgeDb<any> {
@@ -1004,7 +1013,10 @@ function makeDb(
           if (adapter.kind !== 'mongo') {
             return () => Promise.reject(new Error('[forge] $runCommandRaw is Mongo-only.'));
           }
-          return (c: any) => mongoDbOf(adapter).command(c, { session: session as ClientSession });
+          // Same extended-JSON pre-pass as the ambient path: { $oid } / { $date }
+          // markers used to reach the server literally inside a transaction
+          // (Dallio 2026-11-30: a batched $inc matched nothing and retried).
+          return (c: any) => mongoDbOf(adapter).command(coerceExtendedJSON(c), { session: session as ClientSession });
         }
         if (key === '$ping') return $ping;
         if (key === '$disconnect') return () => adapter.close();

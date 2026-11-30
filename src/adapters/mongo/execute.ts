@@ -636,6 +636,46 @@ export async function executeUpdate(
   }
 }
 
+/**
+ * `updateEach` on Mongo: every item compiled exactly as `updateMany` compiles
+ * it, then ONE ordered `bulkWrite` of `updateMany` operations on the session.
+ * A patch that compiles to an empty update document (Mongo rejects those)
+ * matches rows without writing — counted, not sent.
+ */
+export async function executeUpdateBatch(
+  nodes: UpdateNode[],
+  model: ModelDef<any>,
+  opts: ExecOpts = {},
+): Promise<{ count: number }> {
+  if (nodes.length === 0) return { count: 0 };
+  const sessOpt = opts.session ? { session: opts.session } : undefined;
+  const ops: any[] = [];
+  let collection: string | undefined;
+  let emptyMatched = 0;
+  try {
+    for (let node of nodes) {
+      if (hasRelationFilter(node.where)) node = { ...node, where: await resolveRelationFilters(model, node.where!, opts) };
+      const artifact = compileUpdate(node, model);
+      collection ??= artifact.collection;
+      const filter = artifact.args.filter ?? {};
+      const update = artifact.args.update;
+      const emptyPatch = update && typeof update === 'object' && !Array.isArray(update) && Object.keys(update).length === 0;
+      if (emptyPatch) {
+        emptyMatched += await mongoDb(opts).collection(artifact.collection).countDocuments(filter, sessOpt);
+        continue;
+      }
+      ops.push({ updateMany: { filter, update } });
+    }
+    if (ops.length === 0) return { count: emptyMatched };
+    const r = await mongoDb(opts).collection(collection!).bulkWrite(ops, { ordered: true, ...(sessOpt ?? {}) });
+    // matchedCount, as updateMany reports it (see executeUpdate).
+    return { count: r.matchedCount + emptyMatched };
+  } catch (err) {
+    rethrowMongoError(err, model.collection);
+    throw err; // unreachable
+  }
+}
+
 export async function executeDelete(
   node: DeleteNode,
   model: ModelDef<any>,

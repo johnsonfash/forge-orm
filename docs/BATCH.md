@@ -878,3 +878,21 @@ loop `update` per row inside a `$transaction` if N is small.
   unordered, sessions and transactions, change streams.
 * [SOFT-DELETE.md](./SOFT-DELETE.md) — `softDeleteMany`,
   `restoreMany`, the `deleted_at` lifecycle.
+
+## `updateEach` — a different update per row, as one operation
+
+```ts
+await db.importRow.updateEach(rows.map((r) => ({
+  where: { id: r.id },
+  data: { status: r.ok ? 'valid' : 'invalid', errors: r.errors },
+})));
+// → { count: <rows matched> }
+```
+
+Each item is exactly an `updateMany({ where, data })` — strict-where checks,
+`updatedAt` stamping, `increment` and the other atomic operators, JSON
+coercion — and items run in array order. On MongoDB the whole list is ONE
+ordered `bulkWrite` (one round trip), on the ambient or passed session, so it
+commits and rolls back with a surrounding `$transaction`. Other engines run the
+items one after another inside a single transaction (joining one that is
+already open), so the batch is all-or-nothing wherever transactions exist.

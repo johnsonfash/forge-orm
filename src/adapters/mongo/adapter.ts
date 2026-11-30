@@ -11,6 +11,7 @@ import {
   executeInsert,
   executeSelect,
   executeUpdate,
+  executeUpdateBatch,
   executeSelectWithChildPresence,
 } from './execute';
 import { coerceCreatePayload, decodeRow } from './coerce';
@@ -141,6 +142,11 @@ export class MongoAdapter implements Adapter {
     return this._track('update', node,
       () => executeUpdate(node, model, this.mongoOpts(opts)),
       (r) => r.count, opts?.semanticOp);
+  }
+  executeUpdateBatch(nodes: any[], model: any, opts?: ExecOpts) {
+    return this._track('update', { model: nodes[0]?.model, batch: nodes },
+      () => executeUpdateBatch(nodes, model, this.mongoOpts(opts)),
+      (r) => r.count);
   }
   executeDelete(node: any, model: any, opts?: ExecOpts) {
     return this._track('delete', node,
