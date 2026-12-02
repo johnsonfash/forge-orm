@@ -1,6 +1,6 @@
 {
   "name": "forge-orm",
-  "version": "2.30.0",
+  "version": "2.30.1",
   "description": "Prisma-shape multi-database ORM/wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB & SQL Server from one codebase — typed geo / vector / JSON path / full-text search, no codegen, no query engine. Bring your own schema.",
   "license": "MIT",
   "author": "johnsonfash",
@@ -166,7 +166,7 @@
     "@electric-sql/pglite": ">=0.2.0",
     "@sqlite.org/sqlite-wasm": ">=3.45.0",
     "better-sqlite3": "^11.0.0",
-    "mongodb": "^6.0.0",
+    "mongodb": "^6.0.0 || ^7.0.0",
     "mysql2": "^3.0.0",
     "pg": "^8.0.0"
   },
@@ -212,7 +212,7 @@
     "knex": "3.3.0",
     "kysely": "0.29.8",
     "mariadb": "^3.5.3",
-    "mongodb": "^7.2.0",
+    "mongodb": "^7.9.1",
     "mssql": "12.7.13",
     "mysql2": "^3.22.3",
     "pg": "^8.21.0",

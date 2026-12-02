@@ -4,6 +4,15 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## 2.30.1 — works with the MongoDB Node driver 7
+
+The `mongodb` peer dependency now accepts `^6.0.0 || ^7.0.0`. Forge has been
+developed against driver 7 for a while; only the published range still said 6,
+so an app on driver 7 could not install forge without `--legacy-peer-deps`.
+The full unit suite, the MongoDB integration and regression suites, the
+transaction regression and the raw-command session regression all pass on
+driver 7.9.1 against a replica set. No code changes.
+
 ## 2.30.0 — `updateEach`: a bulk update with a different value per row; raw commands join the open transaction
 
 **`updateEach([{ where, data }, …])`** writes a computed value back to many
