@@ -11,7 +11,7 @@
 import type { ModelDef, RelationDef } from '../../schema/types';
 import type { SchemaShape } from '../../schema/active';
 import { primaryKeyField } from './planner';
-import { executeDelete } from './execute';
+import { executeDelete, writeAndCommit } from './execute';
 
 interface CascadeCtx {
   db: IDBDatabase;
@@ -88,15 +88,18 @@ async function walk(ctx: CascadeCtx, modelKey: string, parents: Record<string, u
         // Wipe FK on children — write directly through a readwrite txn.
         const wx = ctx.db.transaction(childModel.collection, 'readwrite');
         const wstore = wx.objectStore(childModel.collection);
-        for (const c of children) {
-          const patched = { ...c };
-          delete patched[rel.on];
-          await new Promise<void>((resolve, reject) => {
-            const req = wstore.put(patched);
-            req.onsuccess = () => resolve();
-            req.onerror = () => reject(req.error);
-          });
-        }
+        // Resolve on COMMIT, not on the last put (see txCommitted).
+        await writeAndCommit(wx, async () => {
+          for (const c of children) {
+            const patched = { ...c };
+            delete patched[rel.on];
+            await new Promise<void>((resolve, reject) => {
+              const req = wstore.put(patched);
+              req.onsuccess = () => resolve();
+              req.onerror = () => reject(req.error);
+            });
+          }
+        });
       }
     }
   }

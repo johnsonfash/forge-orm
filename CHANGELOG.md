@@ -4,6 +4,22 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## 2.30.2 — IndexedDB writes resolve when they COMMIT
+
+`create`, `createMany`, `update`, `updateMany`, `upsert`, `delete`,
+`deleteMany` and the cascade walker's SetNull writes on IndexedDB now resolve
+on the transaction's `complete` event and reject on `error` / `abort` with the
+real error (QuotaExceededError → `P2028`, a bare abort → `P2034`). They used to
+resolve as soon as the last request succeeded, but browsers raise some failures
+at commit — Chrome reports a full disk as an abort after every `put` succeeded —
+so the caller got a row that was never stored. Measured in a consuming app: an
+offline sale reported as queued, then gone.
+
+Also: a throw inside a write batch now aborts its transaction (nothing from the
+batch is kept), and `createMany({ skipDuplicates: true })` no longer lets a
+skipped duplicate abort the rest of the batch. Tests:
+`src/__tests__/idb-commit.spec.ts` (staged commit-time aborts on fake-indexeddb).
+
 ## 2.30.1 — works with the MongoDB Node driver 7
 
 The `mongodb` peer dependency now accepts `^6.0.0 || ^7.0.0`. Forge has been

@@ -259,6 +259,65 @@ function stripPostFilterOps(w: WhereTree | undefined): WhereTree | undefined {
   return walk(w);
 }
 
+// ─── COMMIT ───────────────────────────────────────────────────────────────
+
+/**
+ * Resolves when `tx` COMMITS; rejects with the real error when it fails.
+ *
+ * A write is not durable when its request succeeds - only when the
+ * transaction completes. Browsers raise some failures at commit time:
+ * Chrome reports QuotaExceededError as an abort AFTER every put succeeded.
+ * Resolving on request success (what every write here did until 2.30.2)
+ * returned a row that was never stored - measured in Dallio 2026-12-04: an
+ * offline sale "queued", the transaction aborted, the sale was gone.
+ *
+ * Listeners go on before any request runs; the returned promise is
+ * pre-handled so a write that fails at the REQUEST (and rejects there
+ * first) does not also surface as an unhandled rejection.
+ */
+export function txCommitted(tx: IDBTransaction): Promise<void> {
+  const done = new Promise<void>((resolve, reject) => {
+    tx.addEventListener('complete', () => resolve());
+    // An error the request handler chose to swallow (preventDefault - e.g.
+    // a skipped duplicate) still bubbles here; it does not fail the txn.
+    tx.addEventListener('error', (ev) => {
+      if (ev.defaultPrevented) return;
+      reject((ev.target as IDBRequest | null)?.error ?? tx.error ?? abortError());
+    });
+    tx.addEventListener('abort', () => reject(tx.error ?? abortError()));
+  });
+  done.catch(() => {});
+  return done;
+}
+
+function abortError(): Error {
+  const e = new Error('The transaction was aborted.');
+  e.name = 'AbortError';
+  return e;
+}
+
+/** Run `body` against a readwrite `tx`, then wait for the commit. A throw
+ *  from `body` aborts the transaction, so nothing it wrote is kept. */
+export async function writeAndCommit<T>(tx: IDBTransaction, body: () => Promise<T>): Promise<T> {
+  const committed = txCommitted(tx);
+  let out: T;
+  try {
+    out = await body();
+  } catch (e) {
+    // The transaction was already over (it aborted under us, so the next
+    // request threw): the abort's own error is the real cause.
+    const name = (e as { name?: string } | null)?.name;
+    if (name === 'TransactionInactiveError' || name === 'InvalidStateError') {
+      await committed;
+      throw e;
+    }
+    try { tx.abort(); } catch { /* already finished/aborted */ }
+    throw e;
+  }
+  await committed;
+  return out;
+}
+
 // ─── COUNT ────────────────────────────────────────────────────────────────
 
 export async function executeCount(
@@ -304,22 +363,27 @@ export async function executeInsert(
     const store = tx.objectStore(model.collection);
     const inserted: Record<string, unknown>[] = [];
 
-    for (const raw of node.rows) {
-      const row = coerceInbound(model, raw, { forCreate: true });
-      if (row[pk] === undefined || row[pk] === null) {
-        row[pk] = crypto.randomUUID();
+    await writeAndCommit(tx, async () => {
+      for (const raw of node.rows) {
+        const row = coerceInbound(model, raw, { forCreate: true });
+        if (row[pk] === undefined || row[pk] === null) {
+          row[pk] = crypto.randomUUID();
+        }
+        Object.assign(row, tokensForRow(row, searchable));
+        await new Promise<void>((resolve, reject) => {
+          const req = node.skipDuplicates ? store.put(row) : store.add(row);
+          req.onsuccess = () => { inserted.push(row); resolve(); };
+          req.onerror = (ev) => {
+            if (node.skipDuplicates && req.error?.name === 'ConstraintError') {
+              // Skipping is a success: keep the transaction (and the rows
+              // already written in it) alive instead of letting it abort.
+              ev.preventDefault();
+              resolve();
+            } else reject(req.error);
+          };
+        });
       }
-      Object.assign(row, tokensForRow(row, searchable));
-      await new Promise<void>((resolve, reject) => {
-        const req = node.skipDuplicates ? store.put(row) : store.add(row);
-        req.onsuccess = () => { inserted.push(row); resolve(); };
-        req.onerror = () => {
-          if (node.skipDuplicates && req.error?.name === 'ConstraintError') {
-            resolve();
-          } else reject(req.error);
-        };
-      });
-    }
+    });
     return { docs: inserted, count: inserted.length };
   });
 }
@@ -363,6 +427,7 @@ export async function executeUpdate(
     const tx = db.transaction(model.collection, 'readwrite');
     const store = tx.objectStore(model.collection);
     const out: Record<string, unknown>[] = [];
+    await writeAndCommit(tx, async () => {
     for (const r of matches) {
       let patch: Record<string, unknown> = { ...r };
       if (node.set) Object.assign(patch, node.set);
@@ -403,6 +468,7 @@ export async function executeUpdate(
         req.onerror = () => reject(req.error);
       });
     }
+    });
     if (node.many) return { count: out.length };
     return { doc: out[0], count: out.length };
   });
@@ -429,13 +495,15 @@ export async function executeDelete(
     }
     const tx = db.transaction(model.collection, 'readwrite');
     const store = tx.objectStore(model.collection);
-    for (const r of matches) {
-      await new Promise<void>((resolve, reject) => {
-        const req = store.delete(r[pk] as IDBValidKey);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-      });
-    }
+    await writeAndCommit(tx, async () => {
+      for (const r of matches) {
+        await new Promise<void>((resolve, reject) => {
+          const req = store.delete(r[pk] as IDBValidKey);
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+        });
+      }
+    });
     if (node.many) return { count: matches.length };
     return { doc: matches[0], count: matches.length };
   });
