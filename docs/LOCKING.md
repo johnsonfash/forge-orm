@@ -18,6 +18,7 @@ Everything below assumes 2.5.x. The implementation files worth knowing about are
   * [MSSQL](#mssql)
   * [Mongo](#mongo)
 * [Advisory locks](#advisory-locks)
+* [Claiming work on any database — `updateFirst` + `orderBy`](#claiming-work-on-any-database--updatefirst--orderby)
 * [`SKIP LOCKED` — the work-queue pattern](#skip-locked--the-work-queue-pattern)
 * [`NOWAIT` — fail fast](#nowait--fail-fast)
 * [Lock timeout](#lock-timeout)
@@ -63,7 +64,7 @@ Rules the option enforces:
 * **`noKeyUpdate` and `keyShare` are Postgres modes.** They exist so a foreign-key check does not wait on an UPDATE; MySQL and SQL Server have no such split. forge refuses them there rather than quietly take the stronger lock, which would change what blocks what.
 * **MySQL:** plain `share` is `LOCK IN SHARE MODE`, which 5.7, 8.x and MariaDB all accept. `share` with `nowait` / `skipLocked` is `FOR SHARE …`, which needs MySQL 8.0+ (MariaDB has no `FOR SHARE`). `NOWAIT` and `SKIP LOCKED` on `update` need MySQL 8.0.1+ or MariaDB 10.6+. On an older server the server's own syntax error is what you get.
 * **SQL Server:** `REPEATABLEREAD` holds shared row locks to the end of the transaction without the range locks `HOLDLOCK` takes, which is what `FOR SHARE` does. `NOWAIT` fails with error 1222.
-* **No row locks at all on SQLite, DuckDB and MongoDB**, and the error says what to do instead. SQLite: a write transaction locks the whole database, so put the read and the write in one `db.$transaction()`; to take the write lock at the first read, start it with `BEGIN IMMEDIATE`. DuckDB: one process owns the file and concurrent writes are resolved optimistically. MongoDB: claim a document with an atomic `update` whose `where` matches only unclaimed documents.
+* **No row locks at all on SQLite, DuckDB and MongoDB**, and the error says what to do instead. SQLite: a write transaction locks the whole database, so put the read and the write in one `db.$transaction()`, or fold the check into the write's `where`. DuckDB: one process owns the file and concurrent writes are resolved optimistically. MongoDB: claim a document with `updateFirst` whose `where` matches only unclaimed documents (with `orderBy` to pick which; see [Claiming work on any database](#claiming-work-on-any-database--updatefirst--orderby)).
 * `nowait` and `skipLocked` are exclusive. Postgres `NOWAIT` fails with SQLSTATE `55P03` (lock_not_available).
 * The lock covers the rows of the model being read. Relations pulled in with `include` are separate queries and are **not** locked.
 * Postgres refuses `FOR UPDATE` with `distinct` (it becomes `DISTINCT ON`); the server's error is what you get.
@@ -74,7 +75,7 @@ Rules the option enforces:
 
 What you don't get:
 
-* Locks on dialects that have none. On Mongo use `findOneAndUpdate` or optimistic versioning.
+* Locks on dialects that have none. On Mongo, SQLite and DuckDB use a guarded `updateFirst` (below) or optimistic versioning.
 * Automatic retry on lock timeout or deadlock. Forge maps the error codes (`P2034` — see [ERRORS.md › Retry classes](./ERRORS.md#retry-classes--transient-vs-permanent)) but the `for` loop around `db.$transaction(...)` is yours to write. The pattern is at [TRANSACTIONS.md › Deadlock and serialization-failure retry](./TRANSACTIONS.md#deadlock-and-serialization-failure-retry).
 
 ---
@@ -180,17 +181,14 @@ MySQL's default isolation is `REPEATABLE READ` (see [TRANSACTIONS.md › MySQL](
 
 SQLite has no row-level locking. The database has a state machine — UNLOCKED → SHARED → RESERVED → PENDING → EXCLUSIVE — and the lock is on the database file, not on rows. The grain you control is "is this transaction in write mode yet."
 
-The pattern is `BEGIN IMMEDIATE` to acquire the reserved lock at the start of the tx instead of letting it promote lazily on first write. Forge emits plain `BEGIN`, which is deferred (see [TRANSACTIONS.md › SQLite](./TRANSACTIONS.md#sqlite)), so you upgrade it inside the callback:
+Forge emits plain `BEGIN`, which is deferred (see [TRANSACTIONS.md › SQLite](./TRANSACTIONS.md#sqlite)): the write lock is taken at the first write, not the first read. Do not run `BEGIN IMMEDIATE` inside the callback; SQLite rejects a `BEGIN` inside an open transaction. Instead, put the check in the write's `where`, so the read and the write are one statement:
 
 ```ts
-await db.$transaction(async (tx) => {
-  await tx.$executeRaw`BEGIN IMMEDIATE`;   // no-op SQLite tolerates inside an existing tx; promotes the lock
-  const row = await tx.account.findFirst({ where: { id: acctId } });
-  if (!row || row.balance < amount) throw new Error('insufficient');
-  await tx.account.update({
-    where: { id: acctId }, data: { balance: { decrement: amount } },
-  });
+const acct = await db.account.updateFirst({
+  where: { id: acctId, balance: { gte: amount } },   // the check is part of the write
+  data:  { balance: { decrement: amount } },
 });
+if (!acct) throw new Error('insufficient or missing');
 ```
 
 Concurrent writers serialise. The second writer sees `SQLITE_BUSY` (forge code `P2034` via `src/adapters/sqlite/errors.ts`) until the first one commits. With WAL mode (`PRAGMA journal_mode = WAL`, which forge sets by default — see [DRIVERS.md](./DRIVERS.md)), readers never block writers and vice versa, but writers still block writers.
@@ -274,29 +272,29 @@ Mongo doesn't expose row locks. The atomicity model is:
 The pessimistic pattern, where you'd reach for `FOR UPDATE` on SQL, becomes:
 
 ```ts
-const updated = await db.account.findOneAndUpdate({
+const updated = await db.account.updateFirst({
   where: { id: acctId, balance: { gte: amount } },   // condition baked into filter
-  update: { $inc: { balance: -amount } },
+  data:  { balance: { decrement: amount } },
 });
 if (!updated) throw new Error('insufficient or missing');
 ```
 
-— the `balance: { gte: amount }` is the atomicity guarantee. Concurrent writers see whichever update wins; the loser's filter doesn't match and `findOneAndUpdate` returns `null`.
+— the `balance: { gte: amount }` is the atomicity guarantee. `updateFirst` compiles to one `findOneAndUpdate`. Concurrent writers see whichever update wins; the loser's filter doesn't match and `updateFirst` returns `null`.
 
 For multi-document scenarios where you'd take row locks on multiple tables, use `withTransaction` and rely on Mongo's optimistic conflict-detection. The pattern at [(a) Deduct inventory](#a-deduct-inventory-with-select-for-update) has a Mongo flavour where the SQL `SELECT FOR UPDATE` is replaced with a conditional `findOneAndUpdate`:
 
 ```ts
 await db.$transaction(async (tx) => {
-  const inv = await tx.inventory.findOneAndUpdate({
+  const inv = await tx.inventory.updateFirst({
     where: { sku, qty: { gte: requested } },
-    update: { $inc: { qty: -requested } },
+    data:  { qty: { decrement: requested } },
   });
   if (!inv) throw new Error('out of stock');
   await tx.order.create({ data: { sku, qty: requested } });
 });
 ```
 
-The `findOneAndUpdate` is the entire pessimistic story — it's the closest Mongo has to a lock-and-update primitive. The `withTransaction` retry covers the multi-document case where the second statement (`order.create`) might race something else.
+The guarded `updateFirst` (one `findOneAndUpdate`) is the entire pessimistic story — it's the closest Mongo has to a lock-and-update primitive. The `withTransaction` retry covers the multi-document case where the second statement (`order.create`) might race something else.
 
 `$isolated`, the historical "no-other-write-can-interleave" flag, is removed in 4.0+. Don't use it; use `withTransaction` instead.
 
@@ -425,6 +423,33 @@ For Mongo, the same shape works with the Mongo adapter — `findOneAndUpdate` is
 This is strictly weaker than `pg_advisory_lock` — there's no instantaneous "wait for the holder to release" notification, just polling. For SQLite, DuckDB, and Mongo it's the only option short of an external coordinator (Redis `SETNX`, etcd, Zookeeper).
 
 ---
+
+## Claiming work on any database — `updateFirst` + `orderBy`
+
+Since 2.31.0 the whole claim is one call, on every database, Mongo
+included:
+
+```ts
+const job = await db.job.updateFirst({
+  where:   { status: 'waiting', runAt: { lte: new Date() } },
+  orderBy: { runAt: 'asc' },
+  data:    { status: 'running', lockedBy: workerId },
+});   // the claimed row, or null when nothing is due
+```
+
+Two workers never get the same row:
+
+* **Mongo**: one `findOneAndUpdate` with `sort`.
+* **Postgres, MySQL, SQL Server**: forge selects the first match inside a
+  transaction with `FOR UPDATE SKIP LOCKED`, so a claimer passes over rows
+  another worker holds, then updates that row by key.
+* **SQLite, DuckDB**: single-writer, so the read and the write cannot
+  interleave with another writer.
+* **IndexedDB**: the filter is re-checked inside the write transaction.
+
+Without `orderBy`, `updateFirst` is a single guarded `UPDATE` (or
+`findOneAndUpdate`). The hand-written SQL below is still useful when you
+need more than one row per claim, or `FOR UPDATE OF`.
 
 ## `SKIP LOCKED` — the work-queue pattern
 

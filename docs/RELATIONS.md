@@ -198,6 +198,12 @@ On the five SQL dialects, forge generates the FK constraint as part of
 engine. The Mongo path has no FK concept; forge walks the relations
 application-side at delete time.
 
+On Mongo the walk matches a child's FK to the parent's id by value even
+when one is a string and the other an ObjectId (2.31.0), so a text link to
+an ObjectId key cascades, and relation filters (`some` / `none` / `every`,
+`is` / `isNot`) find its rows. Before 2.31.0 that pairing silently matched
+nothing.
+
 | Dialect  | Emit                                                              |
 |----------|-------------------------------------------------------------------|
 | Postgres | `FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE CASCADE`  |

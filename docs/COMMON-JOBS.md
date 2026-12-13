@@ -39,13 +39,13 @@ const db = await createDb({ url: process.env.DATABASE_URL!, schema: { user: User
 |---|---|---|
 | [Insert if missing, leave it alone if present](#insert-if-missing) | `upsert({ where, create, update: {} })` | [UPSERT](./UPSERT.md#do-nothing-upsert--insert-if-absent) |
 | [Create or update](#create-or-update) | `upsert({ where, create, update })` | [UPSERT](./UPSERT.md) |
-| [Did the upsert insert?](#did-the-upsert-insert) | see section | [UPSERT](./UPSERT.md) |
-| [Claim a job / lock a row](#claim-a-job--lock-a-row) | `lock: 'update'` in a transaction, or a guarded `updateFirst` | [LOCKING](./LOCKING.md) |
+| [Did the upsert insert?](#did-the-upsert-insert) | `upsert({ …, withCreated: true })` → `{ row, created }` | [UPSERT](./UPSERT.md) |
+| [Claim a job / lock a row](#claim-a-job--lock-a-row) | `updateFirst({ where, orderBy, data })`, or `lock: 'update'` in a transaction | [LOCKING](./LOCKING.md) |
 | [Counters](#counters-and-increment) | `{ increment: 1 }` | [MUTATIONS](./MUTATIONS.md) |
 | [Remove a field](#unset-a-field) | `{ unset: true }` | [MUTATIONS](./MUTATIONS.md#set-vs-unset) |
-| [Add to / remove from a list](#push-addtoset-pull) | `push` / `addToSet` / `pull` | [MUTATIONS](./MUTATIONS.md#list-column-ops--push-addtoset-pull) |
+| [Add to / remove from a list](#push-addtoset-pull) | `push` / `addToSet` / `pull` | [MUTATIONS](./MUTATIONS.md#list-column-ops--push-addtoset-pull-updatewhere) |
 | [Keep the last N in a list](#keep-the-last-n-in-a-list) | `push: { each, slice: -N }` | [MUTATIONS](./MUTATIONS.md) |
-| [Update matching items inside a list](#update-matching-items-inside-a-list) | see section | [EMBED](./EMBED.md) |
+| [Update matching items inside a list](#update-matching-items-inside-a-list) | `{ updateWhere: { where, data } }` | [EMBED](./EMBED.md) |
 | [Update or delete one row, `null` if none](#updatefirst--deletefirst) | `updateFirst` / `deleteFirst` | [MUTATIONS](./MUTATIONS.md) |
 | [A different update per row, one round trip](#updateeach) | `updateEach([...])` | [MUTATIONS](./MUTATIONS.md) |
 | [Filter by related rows](#relation-filters) | `{ posts: { some / none / every } }` | [RELATIONS](./RELATIONS.md) |
@@ -92,11 +92,21 @@ await db.user.upsert({
 
 ## Did the upsert insert?
 
-<!-- created-flag -->
-`upsert` returns the row. To tell an insert from an update without a second
-query, compare a value only the create branch sets, such as a
-`createdAt`/`updatedAt` pair, or see [UPSERT](./UPSERT.md) for the option that
-reports it directly.
+Pass `withCreated: true` and you get `{ row, created }`:
+
+```ts
+const { row, created } = await db.user.upsert({
+  where:  { email: 'a@x.co' },
+  create: { email: 'a@x.co', name: 'Alice' },
+  update: {},
+  withCreated: true,
+});
+if (created) await sendWelcome(row);
+```
+
+Still one atomic operation on Mongo and Postgres; on the other databases
+forge does the read and the write inside one transaction. See
+[UPSERT](./UPSERT.md#did-it-insert--withcreated).
 
 ## Claim a job / lock a row
 
@@ -122,13 +132,16 @@ row, so only one caller wins:
 
 ```ts
 const job = await db.job.updateFirst({
-  where: { status: 'queued' },
-  data:  { status: 'running', worker: workerId },
+  where:   { status: 'queued' },
+  orderBy: { created_at: 'asc' },        // the oldest first
+  data:    { status: 'running', worker: workerId },
 });
 // job is the claimed row, or null when nothing was free
 ```
 
-<!-- updatefirst-orderby -->
+Two workers never claim the same row: one `findOneAndUpdate` on Mongo,
+`FOR UPDATE SKIP LOCKED` inside a transaction on Postgres / MySQL / SQL
+Server.
 
 `lock` outside a transaction throws: it would lock nothing.
 See [LOCKING](./LOCKING.md) for `nowait`, `share` and advisory locks.
@@ -168,20 +181,47 @@ await db.user.update({
 });
 ```
 
-<!-- push-array -->
-`push` and `addToSet` also take an array of values.
+`push` and `addToSet` also take an array; each item is appended:
+
+```ts
+await db.user.update({ where: { id }, data: { tags: { push: ['a', 'b'] } } });
+```
+
+These work on every database, and on `f.json<T[]>()` and `f.embedMany()`
+lists too.
 
 ## Keep the last N in a list
 
-<!-- push-slice -->
-Use `push` with `each` and `slice`. A negative `slice` keeps the last N. See
-[MUTATIONS](./MUTATIONS.md#list-column-ops--push-addtoset-pull).
+```ts
+await db.user.update({
+  where: { id },
+  data: { inbox: { push: { each: [entry], slice: -30 } } },   // keep the newest 30
+});
+```
+
+A negative `slice` keeps the last N; a positive one keeps the first N. Works
+on `stringArray`, `intArray`, `json` and `embedMany` lists. See
+[MUTATIONS](./MUTATIONS.md#keep-the-first-or-last-n--push--each-slice-).
 
 ## Update matching items inside a list
 
-<!-- update-where -->
-For an `f.embedMany()` list, see [EMBED](./EMBED.md) for updating only the
-items that match a filter.
+For a list of objects (`f.embedMany()` or `f.json<T[]>()`), `updateWhere`
+patches only the items that match:
+
+```ts
+await db.user.update({
+  where: { id },
+  data: {
+    inbox: { updateWhere: { where: { id: { in: itemIds } }, data: { read: true } } },
+  },
+});
+```
+
+The item `where` takes values or `{ equals, not, in, notIn, lt, lte, gt,
+gte, contains, startsWith, endsWith }`, plus `AND` / `OR` / `NOT`;
+`where: {}` matches every item. The item `data` takes values or
+`{ increment: n }`. On Mongo this is one update with `arrayFilters`. See
+[EMBED](./EMBED.md#embedmany-appends-and-item-updates).
 
 ## updateFirst / deleteFirst
 
@@ -245,7 +285,8 @@ author: rel.one('user', { on: 'author_id', refs: 'id', onDelete: 'Cascade' }),
 
 On SQL databases `forge push` writes it as a real foreign key. On MongoDB and
 IndexedDB forge runs the cascade itself when you call `delete` / `deleteMany`.
-<!-- ondelete-mongo -->
+On Mongo this works even when the child's FK is a string and the parent's id
+is an ObjectId (2.31.0).
 
 ## Strict mode
 
@@ -254,9 +295,9 @@ const db = await createDb({ url, schema, strict: true });
 await db.user.findMany({ where: { emial: 'a@x.co' } });   // throws: unknown key 'emial'
 ```
 
-Without `strict`, an unknown key in `where` is not checked at run time.
-<!-- strict-warn -->
-Turn `strict` on in development and tests at least.
+Without `strict`, an unknown key matches no row, and outside production
+forge prints one `console.warn` per distinct mistake. Turn `strict` on in
+development and tests at least.
 
 ## $migrate and indexes
 
@@ -319,10 +360,12 @@ Raw calls inside `$transaction` run on the transaction's connection.
 You still need raw for:
 
 * Postgres advisory locks, `FOR UPDATE OF`, `LOCK TABLE`.
+* Nested arrays inside list items, or several different `arrayFilters` in one update.
 * Aggregates over `embedMany` contents (summing fields inside a list).
 * "One element matches A and another matches B" inside one list.
 * Database admin commands (`collMod`, `VACUUM`, `ANALYZE`).
 * Anything vendor-specific forge has no typed form for.
 
 Before you reach for raw, check the jobs above: insert-if-absent, claiming,
-counters, list ops and per-row bulk updates all have typed forms.
+counters, list ops (including capped lists and item patches) and per-row
+bulk updates all have typed forms.

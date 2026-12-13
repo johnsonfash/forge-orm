@@ -73,13 +73,14 @@ page has a short example for each. Check it before writing a direct driver call.
 |---|---|---|
 | Insert if missing, otherwise leave it | `upsert({ where, create, update: {} })` | [UPSERT](https://github.com/johnsonfash/forge-orm/blob/main/docs/UPSERT.md#do-nothing-upsert--insert-if-absent) |
 | Create or update | `upsert({ where, create, update })` | [UPSERT](https://github.com/johnsonfash/forge-orm/blob/main/docs/UPSERT.md) |
-| Claim a job (any database, Mongo too) | `updateFirst({ where: { status: 'queued' }, data: { status: 'running' } })` | [LOCKING](https://github.com/johnsonfash/forge-orm/blob/main/docs/LOCKING.md) |
+| Did the upsert insert? | `upsert({ …, withCreated: true })` → `{ row, created }` | [UPSERT](https://github.com/johnsonfash/forge-orm/blob/main/docs/UPSERT.md#did-it-insert--withcreated) |
+| Claim the next job (any database, Mongo too) | `updateFirst({ where: { status: 'queued' }, orderBy: { runAt: 'asc' }, data: { status: 'running' } })` | [LOCKING](https://github.com/johnsonfash/forge-orm/blob/main/docs/LOCKING.md#claiming-work-on-any-database--updatefirst--orderby) |
 | Lock a row (PG / MySQL / MSSQL) | `tx.job.findFirst({ where, lock: 'update' })` | [LOCKING](https://github.com/johnsonfash/forge-orm/blob/main/docs/LOCKING.md) |
 | Counter | `data: { n: { increment: 1 } }` | [MUTATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/MUTATIONS.md) |
 | Remove a field | `data: { f: { unset: true } }` | [MUTATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/MUTATIONS.md#set-vs-unset) |
-| Add to / remove from a list | `push` / `addToSet` / `pull` | [MUTATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/MUTATIONS.md#list-column-ops--push-addtoset-pull) |
+| Add to / remove from a list | `push` / `addToSet` (one value or an array) / `pull` | [MUTATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/MUTATIONS.md#list-column-ops--push-addtoset-pull-updatewhere) |
 | Keep the last N in a list | `push: { each: [...], slice: -N }` | [COMMON-JOBS](https://github.com/johnsonfash/forge-orm/blob/main/docs/COMMON-JOBS.md#keep-the-last-n-in-a-list) |
-| Update matching items in a list | see the page | [COMMON-JOBS](https://github.com/johnsonfash/forge-orm/blob/main/docs/COMMON-JOBS.md#update-matching-items-inside-a-list) |
+| Update matching items in a list | `{ updateWhere: { where: { id: { in: ids } }, data: { read: true } } }` | [COMMON-JOBS](https://github.com/johnsonfash/forge-orm/blob/main/docs/COMMON-JOBS.md#update-matching-items-inside-a-list) |
 | Update / delete one row, `null` if none | `updateFirst` / `deleteFirst` | [MUTATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/MUTATIONS.md) |
 | A different update per row, one trip | `updateEach([{ where, data }, …])` | [MUTATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/MUTATIONS.md) |
 | Filter by related rows | `where: { posts: { some: { … } } }` | [RELATIONS](https://github.com/johnsonfash/forge-orm/blob/main/docs/RELATIONS.md) |
@@ -229,8 +230,8 @@ and a bundler step:
   relation filters, nested writes, `$transaction`.
 * **Typed results with no codegen.** Types are inferred from your `model()`
   objects. [TYPES](https://github.com/johnsonfash/forge-orm/blob/main/docs/TYPES.md)
-* **Atomic and list ops** done by the database: `increment`, `min` / `max`,
-  `push`, `addToSet`, `pull`, `unset`.
+* **Atomic and list ops** on every database: `increment`, `min` / `max`,
+  `push` (with `each` / `slice`), `addToSet`, `pull`, `updateWhere`, `unset`.
 * **Geo** (`f.geoPoint()`, `near`, `withinPolygon`), **vectors**
   (`f.vector(1536)`, `near`), **JSON paths** (`{ meta: { path: 'a.b', gte: 1 } }`)
   and **full-text search** (`.searchable()` + `search`), each compiled to the

@@ -1105,6 +1105,13 @@ and call `findMany` over each chunk's ids.
 
 ## Common bugs
 
+### A typo in `where` matches nothing
+
+`where: { emial: 'a@x.co' }` is an unknown key. With
+`createDb({ strict: true })` it throws. Without strict it matches no row,
+and outside production forge prints one warning per distinct mistake
+(2.31.0). See [TYPES.md › Strict mode](./TYPES.md#strict-mode).
+
 ### `findUnique` strictness
 
 `findUnique({ where: { email_domain: 'x.co' } })` throws at build

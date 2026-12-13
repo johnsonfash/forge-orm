@@ -302,11 +302,11 @@ IR since 2.2 but was never on the update type, so it was a documented
 operator that would not typecheck. If you wrote `data: { tags: { push: x } as any }`
 to get around that, the cast is no longer needed.
 
-The typed shape does not know which dialect you are on, and `addToSet`
-and `pull` are genuinely unavailable on some — they typecheck and then
-throw with a named error. See
-[MUTATIONS](./MUTATIONS.md#list-column-ops--push-addtoset-pull) for the
-support matrix.
+Since 2.31.0 every list op runs on every dialect (where SQL has no
+native form, forge reads and rewrites the list inside one transaction).
+See
+[MUTATIONS](./MUTATIONS.md#list-column-ops--push-addtoset-pull-updatewhere) for how
+each dialect runs them.
 
 ---
 
@@ -760,6 +760,17 @@ Notes:
   recognised as the joined form of `['orgId', 'slug']` and accepted.
 * `AND` / `OR` / `NOT` and the `_withDeleted` soft-delete escape are
   allowed unconditionally.
+
+**Without strict (2.31.0):** an unknown key still matches no row, but
+forge now prints one `console.warn` per distinct mistake when
+`NODE_ENV` is not `production`:
+
+```
+[forge] unknown where key 'nonexistent_field' on 'users'. — it matches no row. Pass createDb({ strict: true }) to make this an error.
+```
+
+The check covers every call that takes a `where`, `findManyStream`
+included. In production it stays silent.
 
 Default is `false` because Mongo-native operators (`$or`, `$and`,
 `$geoWithin`) need to land on `where` for raw passthrough cases. Strict

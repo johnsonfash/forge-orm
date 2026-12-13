@@ -88,12 +88,12 @@ await db.post.update({
 ```
 
 `max` and `min` clamp in place — "record this if it is the best so far"
-without a read-compare-write. The list ops work on `f.stringArray()` and
-`f.intArray()`; `addToSet` and `pull` are **not available on SQLite or
-MSSQL, and `pull` is not on MySQL**, because those dialects store these
-columns as JSON and JSON has no portable value-based remove. An
-unsupported combination throws, naming the dialect. Full matrix in
-[docs/MUTATIONS.md](/reference/mutations#list-column-ops--push-addtoset-pull).
+without a read-compare-write. The list ops work on every database, on `f.stringArray()`,
+`f.intArray()`, `f.json<T[]>()` and `f.embedMany()` lists. `push` takes one
+value, an array (each item is appended), or `{ each, slice: -N }` to keep
+the last N; `updateWhere` patches the list items that match a filter
+(2.31.0). Details in
+[docs/MUTATIONS.md](/reference/mutations#list-column-ops--push-addtoset-pull-updatewhere).
 
 Pair an atomic op with `col()` in `where` for a single-statement, race-safe
 guard (see [Comparing two columns](/guide/reading-data#comparing-two-columns-col)).

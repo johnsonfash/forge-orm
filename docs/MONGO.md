@@ -249,10 +249,10 @@ const Order = model('orders', {
 ```
 
 Embed access compiles to dotted-key paths (`items.0.sku`) for read and
-`$set: { 'items.0.qty': 3 }` for write. Mongo's positional `$` and
-`$[]` operators are available via raw `aggregate` — the typed surface
-exposes `update` on a parent and `some` on `embedMany` (compiled to
-`$elemMatch`). See [`EMBED`](./EMBED.md#mongo-elemmatch-on-embedmany)
+`$set: { 'items.0.qty': 3 }` for write. Patching the list items that match a filter is
+`updateWhere` (one update with `arrayFilters`, 2.31.0); `push: { each,
+slice }` compiles to `$push` / `$each` / `$slice`. Reads use `some` on
+`embedMany` (compiled to `$elemMatch`). See [`EMBED`](./EMBED.md#mongo-elemmatch-on-embedmany)
 for the full surface.
 
 ### Cascades, application-side
@@ -267,6 +267,12 @@ included. On a replica set the walk and the parent delete run in one
 transaction, or in the caller's. On a standalone server they are
 best-effort. Full detail in
 [FOREIGN-KEYS.md](./FOREIGN-KEYS.md#mongo--no-native-fks-the-cascade-walker).
+
+**Text link, ObjectId key (2.31.0).** When the child's FK is a plain
+string (`f.string()`) and the parent's id is an ObjectId, or the other way
+round, the cascade probe and relation filters (`some` / `none` / `every`,
+`is`) now match the two by value. Before 2.31.0 the types never compared
+equal, so `onDelete` did nothing and relation filters found no rows.
 
 Before 2.25.0 the walker built its relation map once at module load from
 the bundled sample schema, so a consumer's models never cascaded, and

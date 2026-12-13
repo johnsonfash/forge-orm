@@ -19,7 +19,7 @@ adapter-specific and described below.
 * [`delete` vs `deleteMany`](#delete-vs-deletemany)
 * [`updateFirst` and `deleteFirst` — the row, or `null`](#updatefirst-and-deletefirst--the-row-or-null)
 * [Atomic number ops](#atomic-number-ops)
-* [List column ops — `push`, `addToSet`, `pull`](#list-column-ops--push-addtoset-pull)
+* [List column ops — `push`, `addToSet`, `pull`, `updateWhere`](#list-column-ops--push-addtoset-pull-updatewhere)
 * [`set` vs `unset`](#set-vs-unset)
 * [Nested writes](#nested-writes)
 * [Writes that return nothing — `select: false`](#writes-that-return-nothing--select-false)
@@ -513,6 +513,26 @@ issued: on MySQL, which has no `RETURNING`, that is the same follow-up
 `SELECT` `update` already does, and on every other dialect it is one
 statement.
 
+### Pick which row with `orderBy` (2.31.0)
+
+`updateFirst` takes `orderBy`, so "the oldest waiting job" is one call. Two
+workers calling it at once never get the same row:
+
+```ts
+const job = await db.job.updateFirst({
+  where:   { status: 'waiting', runAt: { lte: new Date() } },
+  orderBy: { runAt: 'asc' },
+  data:    { status: 'running', lockedBy: workerId },
+});   // the claimed row, or null
+```
+
+On Mongo it is one `findOneAndUpdate` with `sort`. Elsewhere forge reads
+the first matching row inside a transaction with `FOR UPDATE SKIP LOCKED`
+(Postgres, MySQL, SQL Server), so a claimer passes over rows another worker
+holds, then updates it by key. SQLite and DuckDB are single-writer;
+IndexedDB re-checks the filter inside its write transaction. See
+[LOCKING.md](./LOCKING.md).
+
 ### Migrating the re-read pattern
 
 Replace the pair with one call:
@@ -704,11 +724,11 @@ There is no separate sequence API and you do not need one. See
 
 ---
 
-## List column ops — `push`, `addToSet`, `pull`
+## List column ops — `push`, `addToSet`, `pull`, `updateWhere`
 
-For `f.stringArray()` and `f.intArray()` columns there are three
-in-place mutations, so you do not have to read the list, change it in
-JS, and write the whole thing back:
+For list columns (`f.stringArray()`, `f.intArray()`, `f.json<T[]>()` and
+`f.embedMany(...)`) there are in-place mutations, so you do not have to
+read the list, change it in JS, and write the whole thing back:
 
 ```ts
 await db.post.update({
@@ -721,67 +741,71 @@ await db.post.update({
 });
 ```
 
-`addToSet` and `pull` are new in 2.18.0, and all three are only now in
-the **typed** update input. `push` existed in the IR since 2.2 but was
-never on the public update type, so it was a documented operator that
-would not typecheck — reachable only through the internal builder.
+### Pushing several values
 
-### They are not supported on every dialect
-
-This is the one place in forge where a documented operator is genuinely
-missing on some databases, and it is worth being plain about rather than
-papering over.
-
-Postgres and DuckDB have real array columns. MySQL, SQLite and MSSQL
-store `stringArray` / `intArray` as JSON, and JSON has no portable
-value-based contains-or-remove:
-
-| Dialect   | `push`                   | `addToSet` | `pull`   |
-|-----------|--------------------------|------------|----------|
-| Postgres  | `array_append`           | yes        | yes      |
-| DuckDB    | `list_append`            | yes        | yes      |
-| Mongo     | `$push`                  | `$addToSet`| `$pull`  |
-| IndexedDB | in JS                    | yes        | yes      |
-| MySQL     | `JSON_ARRAY_APPEND`      | yes        | **no**   |
-| SQLite    | `json_insert '$[#]'`     | **no**     | **no**   |
-| MSSQL     | `JSON_MODIFY 'append $'` | **no**     | **no**   |
-
-An unsupported combination throws, naming the dialect and the column,
-rather than emitting something that quietly works for text arrays and
-not numeric ones:
-
-```
-[forge:sqlite] 'addToSet' on 'tags' is not supported on this dialect — its
-list columns are stored as JSON, which has no value-based contains/remove.
-Read the array, change it, and write it back with `{ tags: [...] }` — or
-move the collection to Postgres/DuckDB, whose array columns support it
-natively.
-```
-
-MySQL refuses `pull` specifically because removing by value needs the
-element's index first, and `JSON_SEARCH` returns a path only for
-strings — so it would work on a `stringArray` and silently not on an
-`intArray`.
-
-The read-side filters (`has`, `hasSome`, `hasEvery`, `isEmpty`) have no
-such gap: they work on all six dialects from 2.18.0. Before 2.18.0 they
-emitted the Postgres array operators everywhere, so a list column was
-writable and readable but **not filterable** on MySQL, SQLite and
-MSSQL. That was a syntax error, not a wrong result.
-
-If you need `addToSet` semantics on a JSON-backed dialect, the portable
-form is a read-modify-write inside a transaction, or a `where` guard
-that makes the append conditional:
+`push` and `addToSet` take one value or an array. An array appends **each
+item** (2.31.0). Before 2.31.0 an array was nested as one element on Mongo
+and threw on Postgres and DuckDB.
 
 ```ts
-// append only if absent, on any dialect
-await db.$transaction(async (tx) => {
-  const row = await tx.post.findUniqueOrThrow({ where: { id } });
-  if (!row.categories.includes('news')) {
-    await tx.post.update({ where: { id }, data: { categories: [...row.categories, 'news'] } });
-  }
+await db.post.update({ where: { id }, data: { tags: { push: ['a', 'b'] } } });
+await db.post.update({ where: { id }, data: { tags: { addToSet: ['a', 'c'] } } }); // skips items already there, and repeats inside the list
+```
+
+### Keep the first or last N — `push: { each, slice }`
+
+`{ each, slice }` appends the items, then trims the list. A negative
+`slice` keeps the **last** N; a positive one keeps the **first** N. This is
+the "recent items" or "capped inbox" shape:
+
+```ts
+await db.user.updateMany({
+  where: { id: { in: ids } },
+  data: { inbox: { push: { each: [entry], slice: -30 } } },   // newest 30 only
 });
 ```
+
+It works on all four list kinds, including `json` and `embedMany` lists of
+objects.
+
+### Patch matching items — `updateWhere`
+
+For a list of objects (`f.json<T[]>()` or `f.embedMany(...)`), `updateWhere`
+changes only the items that match, in place. This is the positional update
+(Mongo's `$[elem]` with `arrayFilters`) as a typed call:
+
+```ts
+await db.user.update({
+  where: { id },
+  data: {
+    inbox: { updateWhere: { where: { id: { in: itemIds } }, data: { read: true } } },
+  },
+});
+```
+
+* The item `where` takes `field: value`, or `{ equals, not, in, notIn, lt,
+  lte, gt, gte, contains, startsWith, endsWith }`, plus `AND` / `OR` / `NOT`.
+  `where: {}` matches every item.
+* The item `data` takes plain values, or `{ increment: n }` on number fields.
+
+### How they run
+
+Every op works on every database:
+
+| Dialect | How |
+|---|---|
+| Mongo | One native update: `$push` / `$each` / `$slice`, `$addToSet`, `$pull`, `arrayFilters` |
+| Postgres, DuckDB | `push` / `addToSet` / `pull` on `stringArray` / `intArray` are native array SQL |
+| MySQL, SQLite, SQL Server | `push` of plain values is native JSON SQL |
+| Everything else | forge reads the row inside one transaction (with `FOR UPDATE` on Postgres / MySQL / SQL Server), computes the new list with the same item rules Mongo uses, and writes it back by key |
+
+"Everything else" covers `slice`, `updateWhere`, `addToSet` / `pull` on
+JSON-stored lists, and any op on a `json` / `embedMany` list. SQLite and
+DuckDB are single-writer, so the read and the write cannot interleave with
+another writer. IndexedDB runs the ops in JS inside its write transaction.
+
+The read-side filters (`has`, `hasSome`, `hasEvery`, `isEmpty`) work on
+all six dialects from 2.18.0.
 
 ---
 

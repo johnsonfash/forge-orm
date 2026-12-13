@@ -310,25 +310,38 @@ API — drop to `$executeRaw` or `$runCommandRaw` for that surface, and use
 `ForgeJsonNull` (see [JSON-null vs DB-null vs absent](#json-null-vs-db-null-vs-absent))
 when you mean "set to the JSON null literal" rather than "remove the key".
 
-### `embedMany` appends and removes
+### `embedMany` appends and item updates
+
+Since 2.31.0 the list ops work on `f.embedMany(...)` and `f.json<T[]>()`
+lists, on every database, so the read-modify-write and the raw `$push`
+are no longer needed:
 
 ```ts
-// Append — read-modify-write is the dialect-portable shape
-const row = await db.user.findUniqueOrThrow({ where: { id }, select: { history: true } });
-await db.user.update({ where: { id }, data: { history: [...row.history, newAddress] } });
+// Append one item, or several (an array appends each item)
+await db.user.update({ where: { id }, data: { history: { push: newAddress } } });
 
-// PG only — jsonb concat
-await db.$executeRaw`
-  UPDATE users SET history = history || ${JSON.stringify([newAddress])}::jsonb
-  WHERE id = ${id}
-`;
+// Append and keep only the last 10
+await db.user.update({
+  where: { id },
+  data: { history: { push: { each: [newAddress], slice: -10 } } },
+});
 
-// Mongo — $push
-await db.user.$runCommandRaw({
-  update: 'users',
-  updates: [{ q: { _id: id }, u: { $push: { history: newAddress } } }],
+// Patch only the items that match (the positional update)
+await db.user.update({
+  where: { id },
+  data: {
+    history: { updateWhere: { where: { city: 'Lagos' }, data: { verified: true } } },
+  },
 });
 ```
+
+`updateWhere.where` filters one item: `field: value`, or `{ equals, not,
+in, notIn, lt, lte, gt, gte, contains, startsWith, endsWith }`, plus `AND`
+/ `OR` / `NOT`; `where: {}` matches every item. `updateWhere.data` takes
+plain values or `{ increment: n }`. On Mongo it is one update with
+`arrayFilters`; elsewhere forge reads the row inside one transaction,
+applies the same item rules, and writes the list back. See
+[MUTATIONS.md](./MUTATIONS.md#list-column-ops--push-addtoset-pull-updatewhere).
 
 ---
 
@@ -485,9 +498,11 @@ sub-filter. Forge emits the right shape per dialect:
 Three patterns the IR will refuse to compile and require a `$queryRaw` /
 `$runCommandRaw`:
 
-1. **Mixed positional operators** — `$elemMatch` with `$[]`, `$elemMatch` with
-   `$[<identifier>]`, and Mongo's positional update operators have no SQL
-   analogue and no IR equivalent.
+1. **Positional updates beyond `updateWhere`** — "patch the items that match
+   a filter" is `updateWhere` (see [`embedMany` appends and item
+   updates](#embedmany-appends-and-item-updates)). Nested arrays inside
+   items, several different `arrayFilters` in one update, or `$` tied to the
+   query's `$elemMatch` still need raw.
 2. **Cross-element constraints** — "at least one element where `kind = 'image'`
    AND another element where `kind = 'text'`" can't be expressed as a single
    `some` and the AND across two `some` clauses on Mongo collapses both into

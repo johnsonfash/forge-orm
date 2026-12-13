@@ -25,6 +25,7 @@ versions threw `NotImplemented` on the MSSQL upsert path.
   * [Mongo](#mongo)
 * [Multiple conflict targets](#multiple-conflict-targets)
 * [`DO NOTHING` upsert — insert if absent](#do-nothing-upsert--insert-if-absent)
+* [Did it insert? — `withCreated`](#did-it-insert--withcreated)
 * [Race-free semantics](#race-free-semantics)
 * [`EXCLUDED` values and what forge composes](#excluded-values-and-what-forge-composes)
 * [`RETURNING` and the upserted row](#returning-and-the-upserted-row)
@@ -412,6 +413,36 @@ The MSSQL `MERGE` form does not have this problem — `OUTPUT INSERTED.*`
 fires on both the inserted and (effectively no-op) matched branches —
 but the `MERGE` itself is more expensive than a plain `INSERT … ON
 CONFLICT`, so the trade is per-dialect.
+
+---
+
+## Did it insert? — `withCreated`
+
+Pass `withCreated: true` and `upsert` returns `{ row, created }` instead of
+the bare row (2.31.0). `created` is `true` when the create branch ran:
+
+```ts
+const { row, created } = await db.providerEvent.upsert({
+  where:  { provider_event_id: { provider: 'stripe', event_id: 'evt_1' } },
+  create: { provider: 'stripe', event_id: 'evt_1', payload: body },
+  update: {},
+  withCreated: true,
+});
+if (!created) return;   // already handled: a duplicate delivery
+```
+
+It works on every database, combined with `update: {}` or a real update:
+
+* **Mongo**: the same single `findOneAndUpdate`, reading the driver's
+  result metadata (`includeResultMetadata`).
+* **Postgres**: the same single statement; `RETURNING (xmax = 0)` tells an
+  insert from an update.
+* **Everything else**: forge reads the row by its key inside one
+  transaction (with `FOR UPDATE` on MySQL and SQL Server), then inserts or
+  updates.
+
+This replaces the old workarounds: comparing `createdAt` to `updatedAt`, or
+a `findUnique` before the upsert, which races.
 
 ---
 
