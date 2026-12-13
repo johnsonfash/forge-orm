@@ -263,10 +263,6 @@ export class PostgresAdapter implements Adapter {
     return row;
   }
 
-  async applyCascadesForDelete(): Promise<void> {
-    // No-op: PG enforces ON DELETE via FK constraints from buildSchemaDDL.
-  }
-
   // CONCURRENTLY needs a unique index on the matview, so it's opt-in.
   async refreshView(model: any, opts?: ExecOpts & { concurrently?: boolean }): Promise<void> {
     const q = `"${String(model.collection).replace(/"/g, '""')}"`;

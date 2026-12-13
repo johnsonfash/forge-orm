@@ -280,8 +280,6 @@ export class MysqlAdapter implements Adapter {
     return row;
   }
 
-  async applyCascadesForDelete(): Promise<void> { /* DB-enforced */ }
-
   async refreshView(model: any, opts?: ExecOpts): Promise<void> {
     const sql = model?.view?.sql;
     if (!sql) throw new Error(`[forge:mysql] '${model?.collection}' has no view SQL to refresh`);

@@ -16,6 +16,7 @@
 // executor opens its own short-lived txn — a shared-txn story is deferred
 // until $transaction gets real semantics.
 
+import { sameItem } from '../../ir/list-items';
 import type {
   CountNode, DeleteNode, GroupByNode, InsertNode, SelectNode, UpdateNode,
   ProjectionPlan, WhereLeaf, WhereTree,
@@ -24,6 +25,7 @@ import type { ModelDef } from '../../schema/types';
 import { getActiveSchema, type SchemaShape } from '../../schema/active';
 import type { ExecOpts } from '../types';
 import { planSelect, primaryKeyField } from './planner';
+import { compilePredicate } from './predicate';
 import { cursorScan } from './cursor-scan';
 import { hydrate, applyRelationCounts } from './hydration';
 import { coerceInbound, stampUpdatedAt } from './coerce';
@@ -427,8 +429,23 @@ export async function executeUpdate(
     const tx = db.transaction(model.collection, 'readwrite');
     const store = tx.objectStore(model.collection);
     const out: Record<string, unknown>[] = [];
+    // The rows were read in an earlier transaction, so another write can
+    // have changed them since: each is read again here and the filter
+    // checked on what is stored now. Without it two concurrent
+    // `updateFirst({ where: { claimedBy: null } })` calls both "claimed" the
+    // same row. (A relation filter is not re-checked; it cannot be
+    // evaluated on the row alone.)
+    const pk = primaryKeyField(model);
+    let still: ((r: Record<string, unknown>) => boolean) | null = null;
+    try { still = compilePredicate(node.where) as (r: Record<string, unknown>) => boolean; } catch { still = null; }
     await writeAndCommit(tx, async () => {
-    for (const r of matches) {
+    for (const r0 of matches) {
+      const r = await new Promise<Record<string, unknown> | undefined>((resolve, reject) => {
+        const g = store.get(r0[pk] as IDBValidKey);
+        g.onsuccess = () => resolve(g.result as Record<string, unknown> | undefined);
+        g.onerror = () => reject(g.error);
+      });
+      if (!r || (still && !safeTest(still, r))) continue;
       let patch: Record<string, unknown> = { ...r };
       if (node.set) Object.assign(patch, node.set);
       if (node.increment) for (const [f, v] of Object.entries(node.increment)) patch[f] = ((patch[f] as number) ?? 0) + v;
@@ -444,12 +461,15 @@ export async function executeUpdate(
       }
       if (node.addToSet) for (const [f, v] of Object.entries(node.addToSet)) {
         const cur = Array.isArray(patch[f]) ? (patch[f] as unknown[]) : [];
-        const add = Array.isArray(v) ? v : [v];
-        patch[f] = [...cur, ...add.filter((x) => !cur.includes(x))];
+        // One at a time, so a repeat inside the added list is skipped too,
+        // and by value, so an object already in the list is found.
+        const next = [...cur];
+        for (const x of Array.isArray(v) ? v : [v]) if (!next.some((y) => sameItem(x, y))) next.push(x);
+        patch[f] = next;
       }
       if (node.pull) for (const [f, v] of Object.entries(node.pull)) {
         const cur = Array.isArray(patch[f]) ? (patch[f] as unknown[]) : [];
-        patch[f] = cur.filter((x) => x !== v);
+        patch[f] = cur.filter((x) => !sameItem(x, v));
       }
       if (node.push) for (const [f, vs] of Object.entries(node.push)) {
         const arr = Array.isArray(patch[f]) ? [...(patch[f] as unknown[])] : [];
@@ -470,8 +490,13 @@ export async function executeUpdate(
     }
     });
     if (node.many) return { count: out.length };
+    if (out.length === 0) throw notFound(model.collection, node.where);
     return { doc: out[0], count: out.length };
   });
+}
+
+function safeTest(p: (r: Record<string, unknown>) => boolean, r: Record<string, unknown>): boolean {
+  try { return p(r); } catch { return true; }
 }
 
 // ─── DELETE ───────────────────────────────────────────────────────────────

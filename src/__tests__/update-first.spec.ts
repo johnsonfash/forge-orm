@@ -39,7 +39,6 @@ function fakeAdapter(doc: Record<string, unknown> | undefined) {
     coerceInbound: (_m: unknown, d: unknown) => d,
     decodeOutbound: (_m: unknown, r: unknown) => r,
     applyProjectionAndHydration: () => Promise.resolve(),
-    applyCascadesForDelete: () => Promise.resolve(),
   };
 }
 

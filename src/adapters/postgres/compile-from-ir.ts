@@ -10,7 +10,7 @@ import type {
   UpdateNode,
   WhereTree,
 } from '../../ir/types';
-import { COUNT_ALIAS_PREFIX, JSON_ORD_ALIAS, JSON_REL_ALIAS_PREFIX, PARTITION_ROW_ALIAS } from '../../ir/types';
+import { COUNT_ALIAS_PREFIX, CREATED_FLAG, JSON_ORD_ALIAS, JSON_REL_ALIAS_PREFIX, PARTITION_ROW_ALIAS } from '../../ir/types';
 import type { RelationPlan } from '../../ir/types';
 import type { SQLArtifact } from '../../compile';
 import type { FieldDef, ModelDef } from '../../schema/types';
@@ -1373,8 +1373,13 @@ export function compileUpdate(
       const bucket = node[op];
       if (!bucket) continue;
       for (const [k, v] of Object.entries(bucket)) {
-        const c = `${table}.${dialect.quoteIdent(k)}`;
-        const expr = dialect.arrayOp(op, c, params, v);
+        // A list value means each of its items, in order (Prisma's push of
+        // an array): one op per item, each applied to the result of the
+        // last, so addToSet also skips a repeat inside the list itself.
+        let expr: string | null = `${table}.${dialect.quoteIdent(k)}`;
+        for (const item of op !== 'pull' && Array.isArray(v) ? v : [v]) {
+          if (expr !== null) expr = dialect.arrayOp(op, expr, params, item);
+        }
         if (expr === null) {
           throw new Error(
             `[forge:${dialect.name}] '${op}' on '${k}' is not supported on this dialect — ` +
@@ -1449,7 +1454,11 @@ export function compileUpdate(
       : node.returning?.exclusive && node.returning.fields.length
         ? ` RETURNING ${node.returning.fields.map((f) => dialect.quoteIdent(f)).join(', ')}`
         : ' RETURNING *';
-    const sql = `INSERT INTO ${table} (${colList}) VALUES (${valList}) ${conflictClause}${ret}`;
+    // `upsert({ withCreated })`: a row the INSERT wrote has no xmax yet, one
+    // the ON CONFLICT branch updated does — the inserted / updated answer in
+    // the same statement.
+    const created = node.reportCreated && dialect.name === 'postgres' && ret ? `, (xmax = 0) AS "${CREATED_FLAG}"` : '';
+    const sql = `INSERT INTO ${table} (${colList}) VALUES (${valList}) ${conflictClause}${ret}${created}`;
     return { kind: 'sql', dialect: dialect.name, sql, params };
   }
 

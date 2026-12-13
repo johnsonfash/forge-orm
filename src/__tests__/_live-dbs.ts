@@ -135,8 +135,14 @@ export async function openMongo(schema: Record<string, unknown>): Promise<(LiveD
   const client = new MongoClient(MONGO_URL, { serverSelectionTimeoutMS: 1000, monitorCommands: true });
   try {
     await client.connect();
-  } catch {
+  } catch (e: any) {
     await client.close().catch(() => {});
+    // Driver 7 builds its handshake metadata with a dynamic import(), which
+    // jest refuses without --experimental-vm-modules; the server then rejects
+    // the empty handshake and every live Mongo spec would skip in silence.
+    if (/sub-document 'driver'/.test(String(e?.message))) {
+      throw new Error('[forge spec] run jest with NODE_OPTIONS=--experimental-vm-modules (npm run forge:test does)');
+    }
     return null;
   }
   const name = `forge_spec_${process.pid}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -162,4 +168,49 @@ export async function openIndexedDb(schema: Record<string, unknown>): Promise<Li
   require('fake-indexeddb/auto');
   const db: any = await createDb({ url: `idb://spec-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`, schema } as never);
   return { db, log: [], transactional: false, close: async () => { await db.$disconnect?.(); } };
+}
+
+/** A scratch database on the local Postgres (5432); null when none answers. */
+export async function openPostgres(schema: Record<string, unknown>): Promise<LiveDb | null> {
+  const { Pool } = require('pg');
+  const { pgDriver } = require('../adapters/postgres/driver');
+  const name = `forge_spec_${process.pid}_${Date.now() % 1e8}_${Math.floor(Math.random() * 1e6)}`;
+  const admin = new Pool({ connectionString: 'postgres://postgres@127.0.0.1:5432/postgres', connectionTimeoutMillis: 1000 });
+  try { await admin.query(`CREATE DATABASE ${name}`); } catch { await admin.end().catch(() => {}); return null; }
+  const pool = new Pool({ connectionString: `postgres://postgres@127.0.0.1:5432/${name}`, max: 12 });
+  const { buildSchemaDDL } = require('../adapters/postgres/ddl');
+  const { applyMigration } = require('../adapters/postgres/migrate');
+  await applyMigration(pool, buildSchemaDDL(schema as never));
+  const db: any = await createDb({ schema, driver: pgDriver(pool) } as never);
+  return {
+    db, log: [], transactional: true,
+    close: async () => {
+      await pool.end().catch(() => {});
+      await admin.query(`DROP DATABASE IF EXISTS ${name}`).catch(() => {});
+      await admin.end().catch(() => {});
+    },
+  };
+}
+
+/** A scratch database on the local MySQL (3306, root, no password); null when none answers. */
+export async function openMysql(schema: Record<string, unknown>): Promise<LiveDb | null> {
+  const mysql = require('mysql2/promise');
+  const { mysql2Driver } = require('../adapters/mysql/driver');
+  const name = `forge_spec_${process.pid}_${Date.now() % 1e8}_${Math.floor(Math.random() * 1e6)}`;
+  let root: any;
+  try { root = await mysql.createConnection({ uri: 'mysql://root@127.0.0.1:3306', connectTimeout: 1000 }); } catch { return null; }
+  await root.query(`CREATE DATABASE ${name}`);
+  const pool = mysql.createPool({ uri: `mysql://root@127.0.0.1:3306/${name}`, connectionLimit: 12 });
+  const { buildSchemaDDL } = require('../adapters/mysql/ddl');
+  const { applyMigration } = require('../adapters/mysql/migrate');
+  await applyMigration(pool, buildSchemaDDL(schema as never));
+  const db: any = await createDb({ schema, driver: mysql2Driver(pool) } as never);
+  return {
+    db, log: [], transactional: true,
+    close: async () => {
+      await pool.end().catch(() => {});
+      await root.query(`DROP DATABASE IF EXISTS ${name}`).catch(() => {});
+      await root.end().catch(() => {});
+    },
+  };
 }

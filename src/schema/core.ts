@@ -696,16 +696,42 @@ type FieldUpdateValue<X> = X extends Field<infer T, any>
           : [ElementOf<T>] extends [never]
             ? { set?: T | null; unset?: true }
             : {
-                /** Append, whether or not it is already there. */
-                push?: ElementOf<T> | ElementOf<T>[];
-                /** Append only if it is not already there. */
+                /**
+                 * Append, whether or not it is already there. A list appends
+                 * each of its items; `{ each, slice }` then keeps only the
+                 * first (`slice: n`) or last (`slice: -n`) n items.
+                 */
+                push?: ElementOf<T> | ElementOf<T>[] | { each: ElementOf<T>[]; slice?: number };
+                /** Append only if it is not already there (each item of a list). */
                 addToSet?: ElementOf<T> | ElementOf<T>[];
                 /** Remove every occurrence. */
                 pull?: ElementOf<T>;
+                /**
+                 * Patch the items that match `where` with `data`, in place —
+                 * `{ where: { id: { in: ids } }, data: { read: true } }`.
+                 * `where: {}` patches every item. For lists of objects.
+                 */
+                updateWhere?: ElementOf<T> extends object
+                  ? { where: ListItemWhere<ElementOf<T>>; data: ListItemData<ElementOf<T>> }
+                  : never;
                 set?: T | null;
                 unset?: true;
               })
   : never;
+
+type ListItemCond<V> = V | {
+  equals?: V; not?: V | ListItemCond<V>; in?: V[]; notIn?: V[];
+  lt?: V; lte?: V; gt?: V; gte?: V;
+  contains?: string; startsWith?: string; endsWith?: string;
+};
+/** A filter on one item of a list of objects (`updateWhere.where`). */
+export type ListItemWhere<E> = { [K in keyof E]?: ListItemCond<E[K]> } & {
+  AND?: ListItemWhere<E> | ListItemWhere<E>[];
+  OR?: ListItemWhere<E>[];
+  NOT?: ListItemWhere<E> | ListItemWhere<E>[];
+};
+/** The patch for matching items (`updateWhere.data`): values, or `{ increment }` on numbers. */
+export type ListItemData<E> = { [K in keyof E]?: E[K] | (E[K] extends number | null | undefined ? { increment: number } : never) };
 
 // OrderByInput — scalar field names with 'asc' | 'desc'.
 export type OrderByInput<F extends Record<string, Field<any, any>>> = {

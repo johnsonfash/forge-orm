@@ -23,6 +23,8 @@ export interface RowLockSpec {
 
 /** Column a `partitionBy` select adds for the per-parent row number; the loader strips it. */
 export const PARTITION_ROW_ALIAS = '__forge_rn';
+/** Column an upsert with `reportCreated` returns on Postgres: true when the row was inserted. */
+export const CREATED_FLAG = '__forge_created';
 
 /** SQL alias prefix of a `_count` relation subquery column; the executor folds it into `_count`. */
 export const COUNT_ALIAS_PREFIX = '__forge_count_';
@@ -85,11 +87,19 @@ export interface UpdateNode {
   push?: Record<string, any>;
   addToSet?: Record<string, any>;
   pull?: Record<string, any>;
+  /** `push: { each, slice }`: keep the first (n > 0) or last (n < 0) n after the push. */
+  pushSlice?: Record<string, number>;
+  /** Patch the list items that match `where` with `data` (positional update). */
+  updateWhere?: Record<string, { where: Record<string, any>; data: Record<string, any> }>;
   unset?: string[];
   many: boolean;                  // updateMany when true, updateOne when false
+  /** Single update only: which matching row to write when several match (`updateFirst({ orderBy })`). */
+  orderBy?: OrderByEntry[];
   // Present when this is an upsert. Adapters do the right thing per dialect
   // (Mongo: $setOnInsert + upsert:true; PG: ON CONFLICT DO UPDATE; etc.).
   upsertCreate?: Record<string, any>;
+  /** Upsert only: report whether the row was inserted (`upsert({ withCreated })`). */
+  reportCreated?: boolean;
   returning?: ProjectionPlan;
   hydration?: RelationPlan[];
   /**

@@ -32,7 +32,6 @@ import {
   executeCount, executeDelete, executeGroupBy, executeInsert, executeSelect, executeUpdate,
 } from './execute';
 import { coerceInbound, decodeOutbound } from './coerce';
-import { cascadeDelete } from './cascade';
 import { hydrate, applyRelationCounts } from './hydration';
 import { introspect } from './introspect';
 
@@ -181,14 +180,6 @@ export class IndexeddbAdapter implements Adapter {
 
   decodeOutbound(model: ModelDef<any>, row: any): any {
     return decodeOutbound(model, row);
-  }
-
-  async applyCascadesForDelete(model: ModelDef<any>, docs: any[], _opts?: ExecOpts): Promise<void> {
-    if (docs.length === 0) return;
-    const schema = getActiveSchema();
-    const modelKey = keyForModel(schema, model);
-    if (!modelKey) return;
-    await cascadeDelete(this.db, schema, modelKey, docs);
   }
 
   async $queryRaw(): Promise<any[]> {

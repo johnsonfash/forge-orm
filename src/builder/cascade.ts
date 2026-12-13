@@ -55,8 +55,8 @@ export function hasCascadeWork(models: Models, modelKey: string): boolean {
  * any row of this child point at the rows being deleted". Fed to an adapter's
  * `selectWithChildPresence`, and its answer back to `applyCascades`.
  */
-export function cascadeProbes(models: Models, modelKey: string): Array<{ collection: string; on: string; refs: string }> {
-  return childRelations(models, modelKey).map((c) => ({ collection: c.child.collection, on: c.rel.on, refs: c.rel.refs }));
+export function cascadeProbes(models: Models, modelKey: string): Array<{ collection: string; on: string; refs: string; child: ModelDef<any> }> {
+  return childRelations(models, modelKey).map((c) => ({ collection: c.child.collection, on: c.rel.on, refs: c.rel.refs, child: c.child }));
 }
 
 /** The parent columns the walker reads off each row about to be deleted. */

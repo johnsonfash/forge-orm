@@ -207,8 +207,6 @@ export class MssqlAdapter implements Adapter {
 
   decodeOutbound(_model: any, row: any) { return row; }
 
-  async applyCascadesForDelete(): Promise<void> { /* T-SQL enforces via FK clauses */ }
-
   async introspect(): Promise<import('../types').DbIntrospection> {
     const { introspectMssql } = await import('./introspect');
     return introspectMssql(this.driver);

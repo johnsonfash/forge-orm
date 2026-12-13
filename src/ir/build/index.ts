@@ -223,6 +223,8 @@ export function buildUpdate(
     push: frag.push,
     addToSet: frag.addToSet,
     pull: frag.pull,
+    pushSlice: frag.pushSlice,
+    updateWhere: frag.updateWhere,
     unset: frag.unset,
     many: !!args.many,
     upsertCreate: args.upsertCreate,

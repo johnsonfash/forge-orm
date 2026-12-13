@@ -19,6 +19,10 @@ export interface UpdateDataFragment {
   /** Clamp downwards. */
   min?: Record<string, number>;
   push?: Record<string, any>;
+  /** `push: { each, slice }` — keep the first (n > 0) or last (n < 0) n after appending. */
+  pushSlice?: Record<string, number>;
+  /** Patch the list items that match `where` with `data`. */
+  updateWhere?: Record<string, { where: Record<string, any>; data: Record<string, any> }>;
   /** Append only when the value is not already in the array. */
   addToSet?: Record<string, any>;
   /** Remove every occurrence of the value from the array. */
@@ -28,11 +32,11 @@ export interface UpdateDataFragment {
 
 const UPDATE_OPS = [
   'set', 'increment', 'decrement', 'multiply', 'divide', 'max', 'min',
-  'push', 'addToSet', 'pull', 'unset',
+  'push', 'addToSet', 'pull', 'updateWhere', 'unset',
 ] as const;
 const NUMERIC_OPS = new Set(['increment', 'decrement', 'multiply', 'divide', 'max', 'min']);
 // Ops that only mean something on a list column.
-const ARRAY_OPS = new Set(['push', 'addToSet', 'pull']);
+const ARRAY_OPS = new Set(['push', 'addToSet', 'pull', 'updateWhere']);
 const ARRAY_KINDS = new Set(['stringArray', 'intArray', 'embedMany', 'json']);
 
 // Kinds whose values are never plain objects, so an object in update data
@@ -145,7 +149,28 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
         continue;
       }
       if ('push' in v) {
-        (out.push ??= {})[key] = v.push;
+        const p = v.push;
+        // `{ each: [...], slice?: n }` — several items, and optionally keep
+        // only the first / last n. A bare list means its items too.
+        if (isEachForm(p)) {
+          (out.push ??= {})[key] = p.each;
+          if (p.slice !== undefined) {
+            if (!Number.isInteger(p.slice)) {
+              throw new Error(`[forge] update.${key}.push.slice must be an integer, got ${String(p.slice)}`);
+            }
+            (out.pushSlice ??= {})[key] = p.slice;
+          }
+        } else {
+          (out.push ??= {})[key] = p;
+        }
+        continue;
+      }
+      if ('updateWhere' in v) {
+        const u = v.updateWhere;
+        if (!u || typeof u !== 'object' || !u.data || typeof u.data !== 'object') {
+          throw new Error(`[forge] update.${key}.updateWhere needs { where, data }`);
+        }
+        (out.updateWhere ??= {})[key] = { where: u.where ?? {}, data: u.data };
         continue;
       }
       if ('addToSet' in v) {
@@ -166,4 +191,10 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
     (out.set ??= {})[key] = v;
   }
   return out;
+}
+
+/** `push: { each: [...], slice? }` — an object holding only those keys, `each` a list. */
+function isEachForm(p: unknown): p is { each: unknown[]; slice?: number } {
+  if (!p || typeof p !== 'object' || Array.isArray(p) || !Array.isArray((p as any).each)) return false;
+  return Object.keys(p).every((k) => k === 'each' || k === 'slice');
 }

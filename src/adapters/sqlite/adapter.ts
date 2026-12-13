@@ -282,10 +282,6 @@ export class SqliteAdapter implements Adapter {
     return row;   // executor.decodeRow already did it
   }
 
-  async applyCascadesForDelete(): Promise<void> {
-    // PRAGMA foreign_keys = ON is set at connect; cascades happen in-engine.
-  }
-
   // Table-backed materialised view refresh: clear + re-populate from the view's
   // SELECT body, in a transaction (portable BEGIN/COMMIT, no driver helper).
   async refreshView(model: any, opts?: ExecOpts): Promise<void> {

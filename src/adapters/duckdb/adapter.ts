@@ -259,11 +259,6 @@ export class DuckdbAdapter implements Adapter {
 
   decodeOutbound(_model: any, row: any) { return row; }
 
-  async applyCascadesForDelete(): Promise<void> {
-    // DuckDB doesn't enforce FK cascades. Forge's wrapper-layer cascade walker
-    // handles ON DELETE Cascade / SetNull when nativeCascades = false.
-  }
-
   async introspect(): Promise<import('../types').DbIntrospection> {
     const { introspectDuckdb } = await import('./introspect');
     return introspectDuckdb(this.driver);

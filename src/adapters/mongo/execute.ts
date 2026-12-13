@@ -12,7 +12,7 @@ import type {
 } from '../../ir/types';
 import type { ModelDef } from '../../schema/types';
 import { schema } from '../../schema';
-import { appKeyToDbKey, coerceFieldValue, decodeRow, getFieldDef } from './coerce';
+import { appKeyToDbKey, coerceFieldValue, decodeRow, getFieldDef, joinKeyExpr } from './coerce';
 import {
   compileCount,
   compileDelete,
@@ -170,7 +170,7 @@ async function executeDistinctValues(node: SelectNode, model: ModelDef<any>, opt
 export async function executeSelectWithChildPresence(
   node: SelectNode,
   model: ModelDef<any>,
-  probes: Array<{ collection: string; on: string; refs: string; scope?: string }>,
+  probes: Array<{ collection: string; on: string; refs: string; scope?: string; child?: ModelDef<any> }>,
   opts: ExecOpts = {},
 ): Promise<{ rows: any[]; present: boolean[] }> {
   if (hasRelationFilter(node.where)) {
@@ -184,7 +184,9 @@ export async function executeSelectWithChildPresence(
     pipeline.push({
       $lookup: {
         from: p.collection,
-        let: { k: `$${appKeyToDbKey(p.refs)}` },
+        // The parent key in the child column's stored type, or a text link
+        // to an ObjectId id reads as "no children" and the walk is skipped.
+        let: { k: joinKeyExpr(`$${appKeyToDbKey(p.refs)}`, getFieldDef(model, p.refs), p.child && getFieldDef(p.child, p.on)) },
         pipeline: [{ $match: match }, { $limit: 1 }, { $project: { _id: 1 } }],
         as: flags[i],
       },
@@ -577,7 +579,7 @@ export async function executeUpdate(
   node: UpdateNode,
   model: ModelDef<any>,
   opts: ExecOpts = {},
-): Promise<{ doc?: any; count: number }> {
+): Promise<{ doc?: any; count: number; created?: boolean }> {
   // A relation filter becomes an $in on the join key first, as on reads.
   if (hasRelationFilter(node.where)) node = { ...node, where: await resolveRelationFilters(model, node.where!, opts) };
   const artifact = compileUpdate(node, model);
@@ -624,9 +626,11 @@ export async function executeUpdate(
         // surface notFoundError with their args.where context.
         return { doc: undefined, count: 0 };
       }
-      return { doc, count: 1 };
+      // An upsert that found nothing to update inserted (upsert({ created })).
+      const created = node.upsertCreate ? raw?.lastErrorObject?.updatedExisting === false : undefined;
+      return created === undefined ? { doc, count: 1 } : { doc, count: 1, created };
     }
-    const r = await coll.updateMany(filter, update, sessOpt);
+    const r = await coll.updateMany(filter, update, { ...options, ...(sessOpt ?? {}) });
     // matchedCount, not modifiedCount: a row already holding the new value is
     // still a row the filter selected, and every SQL dialect counts it.
     return { count: r.matchedCount };
@@ -664,7 +668,7 @@ export async function executeUpdateBatch(
         emptyMatched += await mongoDb(opts).collection(artifact.collection).countDocuments(filter, sessOpt);
         continue;
       }
-      ops.push({ updateMany: { filter, update } });
+      ops.push({ updateMany: { filter, update, ...(artifact.args.options?.arrayFilters ? { arrayFilters: artifact.args.options.arrayFilters } : {}) } });
     }
     if (ops.length === 0) return { count: emptyMatched };
     const r = await mongoDb(opts).collection(collection!).bulkWrite(ops, { ordered: true, ...(sessOpt ?? {}) });
@@ -680,7 +684,7 @@ export async function executeDelete(
   node: DeleteNode,
   model: ModelDef<any>,
   opts: ExecOpts = {},
-): Promise<{ doc?: any; count: number }> {
+): Promise<{ doc?: any; count: number; created?: boolean }> {
   // A relation filter becomes an $in on the join key first, as on reads.
   if (hasRelationFilter(node.where)) node = { ...node, where: await resolveRelationFilters(model, node.where!, opts) };
   const artifact = compileDelete(node, model);

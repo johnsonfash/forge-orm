@@ -14,9 +14,10 @@ import { PARTITION_ROW_ALIAS } from '../../ir/types';
 import type { MongoArtifact } from '../../compile';
 import { schema } from '../../schema';
 import type { ModelDef } from '../../schema/types';
-import { appKeyToDbKey, coerceFieldValue, getFieldDef } from './coerce';
+import { appKeyToDbKey, coerceFieldValue, getFieldDef, joinKeyExpr } from './coerce';
 import { toGeoJson } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
+import { itemFilter } from '../../ir/list-items';
 
 // Mongo IR consumer — takes adapter-agnostic IR nodes and emits the exact
 // args object you'd pass to the mongodb driver. The IR builders carry values
@@ -122,12 +123,21 @@ function compileRelationLookup(
 
   lk.n.n += 1;
   const as = `${LOOKUP_PREFIX}${lk.n.n}`;
+  // localField / foreignField compare raw, and a text link never equals an
+  // ObjectId key. When the two columns store different types the join goes
+  // through joinKeyExpr instead; equal types keep the indexable plain form.
+  const k = joinKeyExpr(
+    `$${localField}`,
+    getFieldDef(model, owning ? rel.on : rel.refs),
+    getFieldDef(target, owning ? rel.refs : rel.on),
+  );
+  const plain = k === `$${localField}`;
   lk.stages.push({
     $lookup: {
       from: target.collection,
-      localField,
-      foreignField,
+      ...(plain ? { localField, foreignField } : { let: { k } }),
       pipeline: [
+        ...(plain ? [] : [{ $match: { $expr: { $eq: [`$${foreignField}`, '$$k'] } } }]),
         ...sub.stages,
         { $match: inner.length === 1 ? inner[0] : { $and: inner } },
         { $limit: 1 },
@@ -560,9 +570,9 @@ function compileUpdateAsPipeline(
     setStage[appKeyToDbKey(k)] = { $min: [{ $ifNull: [ref(k), v] }, v] };
   }
   for (const [k, v] of Object.entries(node.push ?? {})) {
-    setStage[appKeyToDbKey(k)] = {
-      $concatArrays: [{ $ifNull: [ref(k), []] }, Array.isArray(v) ? v : [v]],
-    };
+    const joined = { $concatArrays: [{ $ifNull: [ref(k), []] }, Array.isArray(v) ? v : [v]] };
+    const slice = node.pushSlice?.[k];
+    setStage[appKeyToDbKey(k)] = slice === undefined ? joined : { $slice: [joined, slice] };
   }
   for (const [k, v] of Object.entries(node.addToSet ?? {})) {
     setStage[appKeyToDbKey(k)] = {
@@ -588,6 +598,12 @@ export function compileUpdate(node: UpdateNode, modelOverride?: ModelDef<any>): 
   const m = modelDef(node.model, modelOverride);
   const dividing = !!node.divide && Object.keys(node.divide).length > 0;
   if (dividing) {
+    if (node.updateWhere) {
+      throw new Error(
+        '[forge:mongo] an update cannot combine `divide` with `updateWhere` — the divide needs a ' +
+        'pipeline update, which has no arrayFilters. Split it into two updates.',
+      );
+    }
     if (node.upsertCreate) {
       // A pipeline update has no insert-only branch ($setOnInsert is an
       // update-document operator), so "divide on conflict, seed on insert"
@@ -629,10 +645,22 @@ export function compileUpdate(node: UpdateNode, modelOverride?: ModelDef<any>): 
   if (node.push && Object.keys(node.push).length) {
     // Coerced too: pushing an id string onto an array of objectId would
     // otherwise store a String next to ObjectIds in the same array.
-    update.$push = remapAndCoerce(m, node.push);
+    // A list is spread with $each — bare, Mongo pushes the list itself as one
+    // nested element. `$slice` keeps the first (n > 0) or last (n < 0) n.
+    const push = remapAndCoerce(m, node.push);
+    for (const [k, v] of Object.entries(node.push)) {
+      const slice = node.pushSlice?.[k];
+      const key = appKeyToDbKey(k);
+      if (Array.isArray(v) || slice !== undefined) {
+        push[key] = { $each: Array.isArray(push[key]) ? push[key] : [push[key]], ...(slice !== undefined ? { $slice: slice } : {}) };
+      }
+    }
+    update.$push = push;
   }
   if (node.addToSet && Object.keys(node.addToSet).length) {
-    update.$addToSet = remapAndCoerce(m, node.addToSet);
+    const add = remapAndCoerce(m, node.addToSet);
+    for (const [k, v] of Object.entries(add)) if (Array.isArray(v)) add[k] = { $each: v };
+    update.$addToSet = add;
   }
   if (node.pull && Object.keys(node.pull).length) {
     update.$pull = remapAndCoerce(m, node.pull);
@@ -640,6 +668,7 @@ export function compileUpdate(node: UpdateNode, modelOverride?: ModelDef<any>): 
   if (node.unset?.length) {
     update.$unset = Object.fromEntries(node.unset.map((k) => [appKeyToDbKey(k), '']));
   }
+  const arrayFilters = compileUpdateWhere(m, node, update);
   if (node.upsertCreate) {
     // upsertCreate is pre-coerced (defaults included) by the wrapper's
     // upsert() before being passed via the IR.
@@ -676,18 +705,45 @@ export function compileUpdate(node: UpdateNode, modelOverride?: ModelDef<any>): 
       kind: 'mongo',
       collection: m.collection,
       op: 'findOneAndUpdate',
-      args: { filter, update, options: { upsert: true, returnDocument: 'after' } },
+      args: { filter, update, options: { upsert: true, returnDocument: 'after', ...arrayFilters } },
     };
   }
   if (node.many) {
-    return { kind: 'mongo', collection: m.collection, op: 'updateMany', args: { filter, update } };
+    return { kind: 'mongo', collection: m.collection, op: 'updateMany', args: { filter, update, ...(arrayFilters.arrayFilters ? { options: arrayFilters } : {}) } };
   }
   return {
     kind: 'mongo',
     collection: m.collection,
     op: 'findOneAndUpdate',
-    args: { filter, update, options: { returnDocument: 'after' } },
+    args: { filter, update, options: { returnDocument: 'after', ...arrayFilters, ...(node.orderBy?.length ? { sort: compileOrderBy(node.orderBy) } : {}) } },
   };
+}
+
+// `updateWhere` on a list column: each data field becomes a positional path
+// (`inbox.$[fw0].read`) and the item filter an arrayFilters entry, so the
+// matching items change in place in the same single update. No filter means
+// every item (`$[]`). Values are coerced by the embed's own fields.
+function compileUpdateWhere(m: ModelDef<any>, node: UpdateNode, update: Record<string, any>): { arrayFilters?: Record<string, unknown>[] } {
+  if (!node.updateWhere) return {};
+  const filters: Record<string, unknown>[] = [];
+  let n = 0;
+  for (const [k, { where, data }] of Object.entries(node.updateWhere)) {
+    const def = getFieldDef(m, k);
+    const itemFields: Record<string, any> = (def as any)?.embedOf?.()?.fields ?? {};
+    const coerce = (f: string, v: unknown) => (itemFields[f] ? coerceFieldValue(itemFields[f], v) : v);
+    const id = `fw${n++}`;
+    const filter = itemFilter(id, where, coerce);
+    const slot = `${appKeyToDbKey(k)}.${filter ? `$[${id}]` : '$[]'}`;
+    if (filter) filters.push(filter);
+    for (const [f, v] of Object.entries(data)) {
+      if (v && typeof v === 'object' && !Array.isArray(v) && 'increment' in v && Object.keys(v).length === 1) {
+        (update.$inc ??= {})[`${slot}.${f}`] = Number((v as any).increment);
+      } else {
+        (update.$set ??= {})[`${slot}.${f}`] = coerce(f, v);
+      }
+    }
+  }
+  return filters.length ? { arrayFilters: filters } : {};
 }
 
 export function compileDelete(node: DeleteNode, modelOverride?: ModelDef<any>): MongoArtifact {

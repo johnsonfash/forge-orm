@@ -155,6 +155,31 @@ export function getFieldDef(
   return model.fields[appKey];
 }
 
+/**
+ * Whether a column holds an ObjectId on disk: `f.objectId()`, or an `id` not
+ * declared `idType: 'string'`.
+ */
+export function storesObjectId(field: FieldDef | undefined): boolean {
+  return field?.kind === 'objectId' || (field?.kind === 'id' && field.idType !== 'string');
+}
+
+/**
+ * `expr` — an aggregation expression holding a value of column `from` — in
+ * the stored type of column `to`, for a join that compares the two. A link
+ * kept as text (`f.string()`) beside an ObjectId `id` is common, and a raw
+ * `$eq` between them is never true: the cascade probe once read "no
+ * children" off exactly that and skipped every onDelete rule, while
+ * `include` (which coerces values app-side) worked on the same link. Equal
+ * types come back unchanged, so the join can still use the index on `to`.
+ */
+export function joinKeyExpr(expr: string, from: FieldDef | undefined, to: FieldDef | undefined): unknown {
+  const fromOid = storesObjectId(from);
+  if (fromOid === storesObjectId(to)) return expr;
+  return fromOid
+    ? { $toString: expr }
+    : { $convert: { input: expr, to: 'objectId', onError: null, onNull: null } };
+}
+
 export function applyCreateDefaults(model: ModelDef<any>, data: any): any {
   const out = { ...data };
   const entries = Object.entries(model.fields) as [string, FieldDef][];

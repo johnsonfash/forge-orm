@@ -52,8 +52,11 @@ import { buildDuckdbCompileApi } from '../adapters/duckdb/compile';
 import { buildMssqlCompileApi } from '../adapters/mssql/compile';
 import type { CompileApi, MongoCompileApi, SQLCompileApi } from '../compile';
 import { buildCount, buildDelete, buildGroupBy, buildInsert, buildProjection, buildSelect, buildUpdate, buildUpdateData, type RowLockOption } from '../ir/build';
-import type { RowLockSpec, UpdateNode } from '../ir/types';
-import { rowLockSql } from '../adapters/row-lock';
+import { CREATED_FLAG, type RowLockSpec, type UpdateNode } from '../ir/types';
+import { rowLockSql, rowLockUnsupported } from '../adapters/row-lock';
+import { applyListEdits } from '../ir/list-items';
+import { buildOrderBy } from '../ir/build/orderby';
+import type { UpdateDataFragment } from '../ir/build/data';
 import { stripKeys, withJoinKeys } from '../ir/hydrate-many';
 import type { Adapter } from '../adapters/types';
 import { getDefaultMongoAdapter } from '../adapters/mongo/adapter';
@@ -140,8 +143,31 @@ export class CollectionWrapper<
     return CollectionWrapper._allowedKeysFor(this.model);
   }
   private _assertStrictWhere(where: any): void {
-    if (!this._strict || !where || typeof where !== 'object') return;
-    this._assertStrictWhereOn(this.model, where, this._allowedWhereKeys());
+    if (!where || typeof where !== 'object') return;
+    if (this._strict) {
+      this._assertStrictWhereOn(this.model, where, this._allowedWhereKeys());
+      return;
+    }
+    // Not strict: an unknown key still matches nothing, silently. Outside
+    // production say so once per mistake, so a cast or a dynamic filter that
+    // slipped past the types does not cost an afternoon. strict: true throws.
+    if (CollectionWrapper._warnsLooseKeys()) {
+      try {
+        this._assertStrictWhereOn(this.model, where, this._allowedWhereKeys());
+      } catch (e: any) {
+        const msg = String(e?.message ?? e).split('\n')[0].replace('[forge:strict]', '[forge]');
+        if (!CollectionWrapper._warned.has(msg)) {
+          CollectionWrapper._warned.add(msg);
+          console.warn(`${msg} — it matches no row. Pass createDb({ strict: true }) to make this an error.`);
+        }
+      }
+    }
+  }
+
+  private static readonly _warned = new Set<string>();
+  private static _warnsLooseKeys(): boolean {
+    const env = typeof process !== 'undefined' ? process.env?.NODE_ENV : undefined;
+    return env !== 'production';
   }
 
   // Recursive strict check. The old version only looked at the top level, so
@@ -432,6 +458,7 @@ export class CollectionWrapper<
     chunkSize?: number;
   }>(args: A = {} as A): AsyncIterable<ResolvedRow<F>> {
     const a = args as A & { take?: number; limit?: number; skip?: number; offset?: number };
+    this._assertStrictWhere(args?.where);
     const chunkSize = args.chunkSize ?? 1000;
     // Adapter-native streaming first, a batch at a time where it can.
     const adapter = this.adapter as Adapter;
@@ -841,6 +868,8 @@ export class CollectionWrapper<
   ): Promise<A extends { select: false } ? null : Find1<F, R, A, SM>> {
     this._assertWritable('update');
     this._assertStrictWhere(args.where);
+    const orderBy = (args as any).orderBy;
+    if (this._needsRead(args.data, orderBy) || this._rereadMisses(args)) return this._updateViaRead(args, _internal) as any;
     const mk = this._modelKey();
     const { scalar, nested } = this._splitNestedWrites(args.data, /*forCreate*/ false);
     const node = this._coerceUpdateSet(buildUpdate(
@@ -856,6 +885,7 @@ export class CollectionWrapper<
       },
       schema as any,
     ));
+    if (orderBy != null) node.orderBy = buildOrderBy(orderBy);
     // `select: false` reads nothing back. Nested writes need the parent's key
     // values, which the filter itself supplies when it names them by value
     // and every nested write hangs off this row's own key (inverse side).
@@ -911,6 +941,14 @@ export class CollectionWrapper<
   async updateFirst<A extends {
     where: WhereInput<F>;
     data: IUpdate<F, R>;
+    /**
+     * Which row to write when several match — `{ createdAt: 'asc' }` takes
+     * the oldest. The claim-a-job shape: Mongo does it in one
+     * findOneAndUpdate; SQL reads the row with FOR UPDATE SKIP LOCKED (rows
+     * another transaction is claiming are passed over) and writes it in one
+     * transaction, so two workers never get the same row.
+     */
+    orderBy?: OrderByInput<F> | OrderByInput<F>[];
     select?: ISelect<F, R, SM>;
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
@@ -946,6 +984,7 @@ export class CollectionWrapper<
   ): Promise<{ count: number }> {
     this._assertWritable('updateMany');
     this._assertStrictWhere(args.where);
+    if (this._needsRead(args.data)) return this._updateManyViaRead(args);
     const mk = this._modelKey();
     const node = this._coerceUpdateSet(buildUpdate(
       mk, this.model,
@@ -987,6 +1026,16 @@ export class CollectionWrapper<
   ): Promise<{ count: number }> {
     this._assertWritable('updateEach');
     if (items.length === 0) return { count: 0 };
+    if (items.some((it) => this._needsRead(it.data))) {
+      // A list edit the database cannot do in SQL: every item through
+      // updateMany (which reads the rows it edits), still one transaction.
+      return runAtomic(this.adapter, this.session, async (s) => {
+        const w = this._bound(s);
+        let count = 0;
+        for (const it of items) count += (await w.updateMany(it)).count;
+        return { count };
+      });
+    }
     const mk = this._modelKey();
     const nodes = items.map((it) => {
       this._assertStrictWhere(it.where);
@@ -1017,10 +1066,21 @@ export class CollectionWrapper<
     select?: ISelect<F, R, SM> | false;
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
-  }>(args: A & NoBothSelectInclude<A>): Promise<A extends { select: false } ? null : Find1<F, R, A, SM>> {
+    /**
+     * `true`: resolve to `{ row, created }` — `created` is true when the row
+     * was inserted, false when an existing row was updated. The
+     * "add this job only once per key" answer without a timestamp trick.
+     */
+    withCreated?: boolean;
+  }>(args: A & NoBothSelectInclude<A>): Promise<A extends { withCreated: true }
+    ? { row: A extends { select: false } ? null : Find1<F, R, A, SM>; created: boolean }
+    : A extends { select: false } ? null : Find1<F, R, A, SM>> {
     this._assertWritable('upsert');
     this._assertStrictWhere(args.where);
     const mk = this._modelKey();
+    const withCreated = (args as any).withCreated === true;
+    const out = (row: any, created: boolean): any => (withCreated ? { row, created } : row);
+    const pass = { select: (args as any).select, include: (args as any).include, omit: (args as any).omit };
 
     // A field that `create` seeds AND `update` hits with an atomic op
     // (increment / multiply / push / unset) cannot be expressed in one Mongo
@@ -1031,7 +1091,8 @@ export class CollectionWrapper<
     // update-then-create with a duplicate-key retry, which gives Prisma
     // semantics exactly: insert applies create only, update applies update
     // only. Plain `$set` overlap keeps the single atomic op — writing the
-    // same field either way is well-defined and documented.
+    // same field either way is well-defined and documented. An updateWhere
+    // goes the same way: positional paths cannot apply to an inserted row.
     const frag = buildUpdateData(this.model, args.update ?? {});
     const atomicPaths = [
       ...Object.keys(frag.increment ?? {}),
@@ -1045,11 +1106,20 @@ export class CollectionWrapper<
       ...(frag.unset ?? []),
     ];
     const createKeys = new Set(Object.keys((args.create as object) ?? {}));
+
+    // Elsewhere than Mongo: an update holding a list edit the database cannot
+    // run in SQL, or a `created` answer the statement cannot give (Postgres
+    // can — xmax — so it stays one statement), reads the row first inside
+    // one transaction.
+    if (this.adapter.kind !== 'mongo' && (this._listEditKeys(frag).size > 0 || (withCreated && this.adapter.kind !== 'postgres'))) {
+      return this._upsertViaRead(args, frag, out, pass);
+    }
+
     // Mongo-only: SQL upserts (INSERT … ON CONFLICT) and IndexedDB
     // (select-then-insert) already apply create on insert and update on
     // conflict, so the overlap is well-defined there.
-    const destructiveOverlap =
-      this.adapter.kind === 'mongo' && atomicPaths.some((k) => createKeys.has(k));
+    const destructiveOverlap = this.adapter.kind === 'mongo'
+      && (atomicPaths.some((k) => createKeys.has(k)) || !!frag.updateWhere);
 
     if (destructiveOverlap) {
       const node = this._coerceUpdateSet(buildUpdate(
@@ -1060,12 +1130,7 @@ export class CollectionWrapper<
       let { doc } = await this.adapter.executeUpdate(node, this.model, { session: this.session });
       if (!doc) {
         try {
-          return await this.create({
-            data: args.create,
-            select: (args as any).select,
-            include: (args as any).include,
-            omit: (args as any).omit,
-          } as any) as any;
+          return out(await this.create({ data: args.create, ...pass } as any), true);
         } catch (err: any) {
           // Raced with a concurrent insert — the row exists now, so the
           // update leg must succeed. Anything else is a real error.
@@ -1074,7 +1139,7 @@ export class CollectionWrapper<
           if (!doc) throw err;
         }
       }
-      return (args as any).select === false ? null as any : this._returnOne(doc, args as any);
+      return out((args as any).select === false ? null : await this._returnOne(doc, args as any), false);
     }
 
     // Build a coerced create payload for $setOnInsert. The compile-from-ir
@@ -1086,13 +1151,180 @@ export class CollectionWrapper<
       { where: args.where, data: this._applyUpdatedAt(args.update), many: false, upsertCreate: createCoerced, ...this._scalarReturning(args) },
       schema as any,
     ));
-    if ((args as any).select === false) {
+    if (withCreated) node.reportCreated = true;
+    if ((args as any).select === false && !withCreated) {
       node.noReturn = true;
       await this.adapter.executeUpdate(node, this.model, { session: this.session });
       return null as any;
     }
-    const { doc } = await this.adapter.executeUpdate(node, this.model, { session: this.session });
-    return this._returnOne(doc, args as any);
+    const { doc, created } = await this.adapter.executeUpdate(node, this.model, { session: this.session });
+    let inserted = created;
+    if (doc && CREATED_FLAG in doc) {
+      inserted = doc[CREATED_FLAG] === true || doc[CREATED_FLAG] === 't';
+      delete doc[CREATED_FLAG];
+    }
+    const row = (args as any).select === false ? null : await this._returnOne(doc, args as any);
+    return out(row, inserted === true);
+  }
+
+  // upsert, read-first: the row is looked up (locked where the database has
+  // row locks) inside one transaction, then updated by key or created. The
+  // plain upsert still does the insert, so a row inserted by someone else
+  // between the read and the write is updated, not duplicated.
+  private async _upsertViaRead(
+    args: any, frag: UpdateDataFragment, out: (row: any, created: boolean) => any, pass: Record<string, unknown>,
+  ): Promise<any> {
+    // Two of these racing for one absent key can deadlock on MySQL (each
+    // holds the gap lock its read took and wants the other's to insert).
+    // When this call owns the transaction it retries; inside the caller's
+    // transaction the error is theirs to retry, as for any write.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this._upsertViaReadOnce(args, frag, out, pass);
+      } catch (err: any) {
+        if (this.session !== undefined || attempt >= 5 || !(err instanceof DbKnownError) || err.code !== 'P2034') throw err;
+      }
+    }
+  }
+
+  private async _upsertViaReadOnce(
+    args: any, frag: UpdateDataFragment, out: (row: any, created: boolean) => any, pass: Record<string, unknown>,
+  ): Promise<any> {
+    return runAtomic(this.adapter, this.session, async (s) => {
+      const w = this._bound(s);
+      const pk = this._pkField();
+      const lock = w._readLock(false);
+      const [found] = await w._find({ where: this._everyRow(args.where), ...(lock ? { lock } : {}) }, 1);
+      if (found) {
+        const row = await w.update({ where: { [pk]: found[pk] }, data: args.update, ...pass } as any);
+        return out(row, false);
+      }
+      if (this._listEditKeys(frag).size > 0) return out(await w.create({ data: args.create, ...pass } as any), true);
+      const { withCreated: _w, ...plain } = args;
+      return out(await w.upsert(plain), true);
+    });
+  }
+
+  // ─── updates that read the row first ──────────────────────────────────────
+  //
+  // Mongo runs every list op and `updateFirst({ orderBy })` as one native
+  // update. Elsewhere some cannot be one SQL statement on every database —
+  // a slice after a push, patching the list items that match a filter,
+  // addToSet / pull on a list stored as JSON, "the oldest matching row" —
+  // so those updates read the rows inside one transaction (locked where the
+  // database has row locks; SQLite and DuckDB are single-writer), compute
+  // the new lists with the same item semantics Mongo uses (ir/list-items),
+  // and write them back by key through the ordinary update. Everything else
+  // about the update (updatedAt, coercion, select / include) is unchanged.
+
+  private static readonly _NATIVE_ARRAY = new Set(['stringArray', 'intArray']);
+
+  /** The list columns of an update the database cannot change in SQL. */
+  private _listEditKeys(frag: UpdateDataFragment): Set<string> {
+    const keys = new Set<string>([...Object.keys(frag.pushSlice ?? {}), ...Object.keys(frag.updateWhere ?? {})]);
+    const kind = this.adapter.kind;
+    if (kind === 'mongo') return new Set();
+    if (kind === 'indexeddb') return keys; // push / addToSet / pull run in JS there already
+    for (const op of ['push', 'addToSet', 'pull'] as const) {
+      for (const k of Object.keys(frag[op] ?? {})) {
+        const native = CollectionWrapper._NATIVE_ARRAY.has((this.model.fields[k] as any)?.kind)
+          && (kind === 'postgres' || kind === 'duckdb' || op === 'push');
+        if (!native) keys.add(k);
+      }
+    }
+    return keys;
+  }
+
+  private _needsRead(data: unknown, orderBy?: unknown): boolean {
+    if (this.adapter.kind === 'mongo') return false;
+    if (orderBy != null) return true;
+    let frag: UpdateDataFragment;
+    try { frag = buildUpdateData(this.model, data ?? {}); } catch { return false; }
+    return this._listEditKeys(frag).size > 0;
+  }
+
+  /** `data` with each list edit replaced by the column's new value for `row`. */
+  private _listEditData(row: Record<string, any>, data: any): any {
+    const frag = buildUpdateData(this.model, data ?? {});
+    const keys = this._listEditKeys(frag);
+    const rest = { ...data };
+    for (const k of keys) delete rest[k];
+    return { ...rest, ...applyListEdits(row, frag, keys) };
+  }
+
+  /** The row lock a read-first update takes, when the database has one. */
+  private _readLock(skipLocked: boolean): RowLockOption | undefined {
+    if (this.session === undefined || rowLockUnsupported(this.adapter.kind)) return undefined;
+    return skipLocked ? { mode: 'update', skipLocked: true } : 'update';
+  }
+
+  private async _updateViaRead(args: any, internal?: { semanticOp?: 'softDelete' | 'restore'; tolerateMissing?: boolean }): Promise<any> {
+    const pk = this._pkField();
+    const { orderBy, ...rest } = args;
+    for (;;) {
+      const done = await runAtomic(this.adapter, this.session, async (s) => {
+        const w = this._bound(s);
+        // With an orderBy this is a claim: a row another transaction holds is
+        // passed over rather than waited for, so concurrent claimers each get
+        // a different row instead of the second one getting nothing.
+        const lock = w._readLock(orderBy != null);
+        const [row] = await w._find(
+          { where: this._everyRow(args.where), ...(orderBy ? { orderBy } : {}), ...(lock ? { lock } : {}) }, 1,
+        );
+        if (!row) {
+          if (internal?.tolerateMissing) return { row: null };
+          throw notFoundError(this.model.collection, args.where);
+        }
+        // A locked row is written by key alone (the data may change the very
+        // columns the filter read). Without row locks the filter stays on as
+        // a guard: if another writer got there first, nothing matches and
+        // the read runs again.
+        const where = lock ? { [pk]: row[pk] } : { AND: [args.where, { [pk]: row[pk] }] };
+        const written = await w.update({ ...rest, where, data: w._listEditData(row, args.data) }, { ...internal, tolerateMissing: !lock })
+          // IndexedDB reports the miss as P2025 even when told to tolerate it.
+          .catch((e: any) => { if (!lock && e?.code === 'P2025') return null; throw e; });
+        return written === null && !lock ? undefined : { row: written };
+      });
+      if (done) return done.row;
+    }
+  }
+
+  private async _updateManyViaRead(args: { where?: any; data: any }): Promise<{ count: number }> {
+    return runAtomic(this.adapter, this.session, async (s) => {
+      const w = this._bound(s);
+      const pk = this._pkField();
+      const lock = w._readLock(false);
+      const rows = await w._find({ where: this._everyRow(args.where), ...(lock ? { lock } : {}) }, undefined);
+      let count = 0;
+      for (const row of rows) {
+        count += (await w.updateMany({ where: { AND: [args.where ?? {}, { [pk]: row[pk] }] }, data: w._listEditData(row, args.data) } as any)).count;
+      }
+      return { count };
+    });
+  }
+
+  // MySQL has no RETURNING: a single update reads its row back by the
+  // update's own filter, which finds nothing once the data has changed a
+  // column the filter read — `updateFirst({ where: { claimedBy: null },
+  // data: { claimedBy: me } })` claimed the row and returned null. Those
+  // updates read the row's key first instead.
+  private _rereadMisses(args: { where?: any; data?: any }): boolean {
+    if (this.adapter.kind !== 'mysql' || !args.data || typeof args.data !== 'object') return false;
+    const read = new Set<string>();
+    const walk = (w: any) => {
+      if (!w || typeof w !== 'object') return;
+      for (const [k, v] of Object.entries(w)) {
+        if (k === 'AND' || k === 'OR' || k === 'NOT') (Array.isArray(v) ? v : [v]).forEach(walk);
+        else if (k in this.model.fields) read.add(k);
+      }
+    };
+    walk(args.where);
+    return Object.keys(args.data).some((k) => read.has(k));
+  }
+
+  // A write's own filter, read as a write sees it: soft-deleted rows included.
+  private _everyRow(where: any): any {
+    return this._softDeleteField() ? { AND: [where ?? {}], _withDeleted: true } : (where ?? {});
   }
 
   async delete<A extends {

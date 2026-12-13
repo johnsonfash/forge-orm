@@ -157,13 +157,14 @@ export interface Adapter {
    */
   selectWithChildPresence?(
     node: any, model: any,
-    probes: Array<{ collection: string; on: string; refs: string; scope?: string }>,
+    probes: Array<{ collection: string; on: string; refs: string; scope?: string; child?: any }>,
     opts?: ExecOpts,
   ): Promise<{ rows: any[]; present: boolean[] } | null>;
   executeCount(node: any, model: any, opts?: ExecOpts): Promise<number>;
   executeGroupBy(node: any, model: any, opts?: ExecOpts): Promise<any[]>;
   executeInsert(node: any, model: any, opts?: ExecOpts): Promise<{ docs: any[]; count: number }>;
-  executeUpdate(node: any, model: any, opts?: ExecOpts): Promise<{ doc?: any; count: number }>;
+  /** `created` (upserts, where the adapter can tell): true when the row was inserted. */
+  executeUpdate(node: any, model: any, opts?: ExecOpts): Promise<{ doc?: any; count: number; created?: boolean }>;
   /**
    * Several `updateMany` nodes on ONE model in one round trip, in order.
    * Optional: an adapter without it gets the wrapper's fallback (the nodes
@@ -205,10 +206,9 @@ export interface Adapter {
   // parsers already give us proper JS types).
   decodeOutbound(model: any, row: any): any;
 
-  // Cascade enforcement on delete. Mongo emulates Prisma's onDelete via a
-  // walker (since BSON has no native FK constraints). PG is a no-op — the
-  // DB engine enforces ON DELETE CASCADE / SET NULL from DDL.
-  applyCascadesForDelete(model: any, docs: any[], opts?: ExecOpts): Promise<void>;
+  // onDelete is not an adapter method: SQL engines enforce it from their FK
+  // DDL, and for the rest (nativeCascades: false) the wrapper's walker in
+  // builder/cascade.ts runs it through the ordinary select/update/delete calls.
 
   // Raw escape hatches. Postgres / MySQL / SQLite take a SqlFragment built
   // by forge.sql`…` (tagged template — values become placeholders, never

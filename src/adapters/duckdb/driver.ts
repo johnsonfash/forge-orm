@@ -105,7 +105,11 @@ function coerceParam(v: unknown): unknown {
   // installed on the machine the bytes fix was written on, so this path was
   // only ever read, never run. `regression-duckdb-bytes.ts` runs it now.
   if (isBytesInput(v)) return duckdbBlob(toBytes(v));
-  if (typeof v === 'object' && !Array.isArray(v)) return JSON.stringify(v);
+  // Objects and lists go as JSON text, which DuckDB casts to the column's
+  // type (JSON, or a LIST such as VARCHAR[]): the bindings cannot infer a
+  // type for a bare JS array either ("Cannot create values of type ANY"),
+  // so f.stringArray() / f.intArray() and every list in f.json() threw.
+  if (typeof v === 'object') return JSON.stringify(v);
   return v;
 }
 
@@ -134,9 +138,24 @@ function unwrapBlobs(row: Record<string, unknown>): Record<string, unknown> {
     if (v !== null && typeof v === 'object' && (v as { bytes?: unknown }).bytes instanceof Uint8Array) {
       copy ??= { ...row };
       copy[k] = fromDriverBytes(v);
+    } else if (isListValue(v)) {
+      // A LIST column (f.stringArray / f.intArray) reads back as a
+      // DuckDBListValue `{ items }`, not an array.
+      copy ??= { ...row };
+      copy[k] = listItems(v);
     }
   }
   return copy ?? row;
+}
+
+function isListValue(v: unknown): v is { items: unknown[] } {
+  // By class, so a JSON value that happens to be `{ items: [...] }` is left alone.
+  return v !== null && typeof v === 'object' && (v as object).constructor?.name === 'DuckDBListValue'
+    && Array.isArray((v as { items?: unknown }).items);
+}
+
+function listItems(v: { items: unknown[] }): unknown[] {
+  return v.items.map((x) => (isListValue(x) ? listItems(x) : x));
 }
 
 export function duckdbDriver(connection: any, opts: { instance?: any } = {}): DuckdbDriver {

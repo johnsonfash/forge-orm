@@ -15,7 +15,6 @@ import {
   executeSelectWithChildPresence,
 } from './execute';
 import { coerceCreatePayload, decodeRow } from './coerce';
-import { applyCascadesForDelete as mongoCascade } from './cascade';
 import type { ClientSession } from 'mongodb';
 
 // Concrete Adapter wrapping dbClient + executor free functions + coerce/cascade
@@ -225,10 +224,6 @@ export class MongoAdapter implements Adapter {
   decodeOutbound(model: any, row: any) {
     if (row == null) return row;
     return decodeRow(model, row);
-  }
-
-  applyCascadesForDelete(model: any, docs: any[], _opts?: ExecOpts): Promise<void> {
-    return mongoCascade(model, docs, undefined, this._client.db);
   }
 
   // A Mongo "matview" is a normal collection populated by an aggregation
