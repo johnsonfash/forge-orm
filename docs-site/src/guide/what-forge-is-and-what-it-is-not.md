@@ -22,7 +22,7 @@ this out.
 
 ### What's new
 
-Full release history is in [CHANGELOG.md](/reference/changelog). Recent highlights:
+Full release history is in [CHANGELOG.md](/changelog). Recent highlights:
 
 - **2.20.4 — `f.bytes()` never worked on DuckDB.**
   Writing binary threw `Cannot create values of type ANY` — the node
@@ -56,7 +56,7 @@ Full release history is in [CHANGELOG.md](/reference/changelog). Recent highligh
   same way. Only a *plain* object is parsed for operators now. Worth
   re-checking if you `try/catch` around forge queries: the throw is loud,
   but a `catch` turns it into a query that quietly does nothing.
-  See [CHANGELOG.md](/reference/changelog#2202--an-objectid-in-a-where-threw).
+  See [CHANGELOG.md](/changelog#2202--an-objectid-in-a-where-threw).
 - **2.20 — `updateFirst` / `deleteFirst`: one round trip instead of two.**
   `update` and `delete` return the written row but **throw** when the
   filter matched nothing, so "update it and hand it back, or tell me it
@@ -68,27 +68,27 @@ Full release history is in [CHANGELOG.md](/reference/changelog). Recent highligh
   *three* trips and still wrong, because a read is soft-delete filtered
   and cannot see a row the patch just soft-deleted; `updateFirst` is not
   filtered and returns the row from the write itself. See
-  [CHANGELOG.md](/reference/changelog#2200--updatefirst-and-deletefirst-the-doubled-round-trip-on-every-write-path).
+  [CHANGELOG.md](/changelog#2200--updatefirst-and-deletefirst-the-doubled-round-trip-on-every-write-path).
 - **2.19 — four things forge only looked like it did.** Each ran without
   complaint while doing something other than what it said.
-  [`$transaction` did not reach a repository layer](/reference/changelog#transaction-did-not-reach-a-repository-layer) —
+  [`$transaction` did not reach a repository layer](/changelog#transaction-did-not-reach-a-repository-layer) —
   a callback that called a repository discarded the `tx`, so neither leg
   was in the transaction and the throw meant to undo them undid nothing;
   the session now lives in an `AsyncLocalStorage` and a repository joins
   without being threaded a handle.
-  [The array form gave no atomicity at all](/reference/changelog#behaviour-change-transaction-takes-thunks-now) —
+  [The array form gave no atomicity at all](/changelog#behaviour-change-transaction-takes-thunks-now) —
   it was `Promise.all` over writes that had already dispatched; it takes
   **thunks** now and refuses already-running promises, which is the one
   behaviour change in the release.
-  [The Mongo client was one per process, not one per `createDb()`](/reference/changelog#the-mongo-client-was-one-per-process-not-one-per-createdb) —
+  [The Mongo client was one per process, not one per `createDb()`](/changelog#the-mongo-client-was-one-per-process-not-one-per-createdb) —
   a second `createDb({ url: B })` silently kept writing to **A**, and
   `$disconnect()` on either closed the connection under both.
-  [Soft-deleted rows came back through every `include`](/reference/changelog#soft-deleted-rows-came-back-through-every-include) —
+  [Soft-deleted rows came back through every `include`](/changelog#soft-deleted-rows-came-back-through-every-include) —
   the filter was applied at the top level only, so a "deleted" post still
   listed under its author; relation sub-selects are now scoped at every
   depth, along with `groupBy`, relation `_count` and relation filters,
   which had all disagreed with it. See
-  [CHANGELOG.md](/reference/changelog#2190--a-transaction-that-did-not-reach-your-repositories-and-three-more-things-forge-only-looked-like-it-did).
+  [CHANGELOG.md](/changelog#2190--a-transaction-that-did-not-reach-your-repositories-and-three-more-things-forge-only-looked-like-it-did).
 - **2.18 — three things that silently returned or wrote wrong data.** A
   keyset cursor ignored the sort direction, so `orderBy: { createdAt:
   'desc' }` with a cursor asked for rows *greater* than the last row

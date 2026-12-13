@@ -1,6 +1,6 @@
 # Migrations — `forge push`, `forge migrate`, `forge diff`, `forge rollback`, drift, and CI
 
-Companion to the README's **[Creating tables and migrations](../README.md#creating-tables-and-migrations)** chapter. The README is the one-screen tour: the CLI names, the schema-resolution cascade, the headline flags. This file is the deep reference: every command's exact behaviour, what counts as drift, what gets emitted per dialect, how to wire it into CI, and where the runtime browser path (`db.$migrate()`, since 2.5.1) takes over.
+Companion to the README's **[Creating tables and migrations](./GUIDE.md#creating-tables-and-migrations)** chapter. The README is the one-screen tour: the CLI names, the schema-resolution cascade, the headline flags. This file is the deep reference: every command's exact behaviour, what counts as drift, what gets emitted per dialect, how to wire it into CI, and where the runtime browser path (`db.$migrate()`, since 2.5.1) takes over.
 
 The browser-side equivalents are covered in **[BROWSER.md](./BROWSER.md#dbmigrate--runtime-ddl-apply--drift-detection)**. Don't read this file looking for browser drift-apply — that's the runtime path, and its semantics are different from the CLI.
 
@@ -207,7 +207,7 @@ This is intentional. `push` is meant to be safe to run on production at app star
 | Flag | Effect |
 |---|---|
 | `--enable-extensions` | Before the DDL apply, emit `CREATE EXTENSION IF NOT EXISTS postgis;` (or the dialect equivalent) for whatever the schema declares — `f.geoPoint()`, `f.vector()`, `.searchable()`. Without this flag the push proceeds; it'll fail with a clear DB error if the extension's missing. With it, the role must have `CREATE EXTENSION` permission. |
-| `--schema=<path>` | Override the [schema-resolution cascade](../README.md#pointing-the-cli-at-your-schema). Useful in monorepos when the cwd isn't the package containing the schema. `FORGE_SCHEMA_PATH=<path>` env var works the same way. |
+| `--schema=<path>` | Override the [schema-resolution cascade](./GUIDE.md#pointing-the-cli-at-your-schema). Useful in monorepos when the cwd isn't the package containing the schema. `FORGE_SCHEMA_PATH=<path>` env var works the same way. |
 
 `push` deliberately does not ship `--dry-run`, `--verbose`, `--accept-data-loss`, `--ignore`, or `--exclude`. The patterns for what those flags would do are covered elsewhere in this doc — dry-run is `forge diff` (read-only), data-loss is the explicit `forge diff apply` workflow, ignoring is on `forge diff`, and exclude in monorepos is the [partial-schema pattern](#migration-in-monorepos).
 
@@ -438,7 +438,7 @@ npx forge doctor
 
 1. **Driver inventory** — for every adapter, prints whether its npm driver is installed (`pg`, `mysql2`, `better-sqlite3`, `@duckdb/node-api`, `mssql`, `mongodb`) and the installed version.
 2. **`DATABASE_URL` shape check** — redacts the password, detects the adapter from the prefix, and confirms the matching driver is present. If the URL prefix is unknown, gives the user the workaround (pass `type` explicitly to `createDb`).
-3. **Schema lint** — if a schema is reachable via the [cascade](../README.md#pointing-the-cli-at-your-schema), walks every model's indexes and flags impossible combinations: Mongo-only fields (`collation`, `wildcardProjection`, `'2dsphere'` keys) on a SQL adapter; SQL-only fields (`method`, `include`, `expression`) on Mongo; method mismatches like `method: 'spatial'` on Postgres; `parser` set on a non-FULLTEXT index; unnamed indexes that'll get a generated name.
+3. **Schema lint** — if a schema is reachable via the [cascade](./GUIDE.md#pointing-the-cli-at-your-schema), walks every model's indexes and flags impossible combinations: Mongo-only fields (`collation`, `wildcardProjection`, `'2dsphere'` keys) on a SQL adapter; SQL-only fields (`method`, `include`, `expression`) on Mongo; method mismatches like `method: 'spatial'` on Postgres; `parser` set on a non-FULLTEXT index; unnamed indexes that'll get a generated name.
 4. **Live capability probe** — connects to the database (best-effort; failures are reported, not raised) and reads:
    * Postgres — `server_version`, presence of PostGIS, pg_trgm, btree_gin, btree_gist.
    * MySQL — `SELECT VERSION()`, warns on < 8.0 (no SRID-aware spatial).
@@ -883,7 +883,7 @@ Deploy script:
 ( cd packages/orders-service  && DATABASE_URL=$DATABASE_URL_ORDERS  npx forge push )
 ```
 
-Schema-resolution finds the right schema per-service via the [cascade](../README.md#pointing-the-cli-at-your-schema) — each `package.json` has `"forge": { "schema": "./src/schema.ts" }` and `cd` into the package directory takes care of the rest.
+Schema-resolution finds the right schema per-service via the [cascade](./GUIDE.md#pointing-the-cli-at-your-schema) — each `package.json` has `"forge": { "schema": "./src/schema.ts" }` and `cd` into the package directory takes care of the rest.
 
 ### Pattern B — shared DB, partial-schema files
 
@@ -1185,7 +1185,7 @@ This is what you run in CI, in deploy pipelines, and at server start.
 
 ### Runtime — browser, mobile, Tauri
 
-* `db.$migrate()` and `db.$diff()` only on the sqlite-wasm browser adapter.
+* `db.$migrate()` runs on SQLite (server and wasm), IndexedDB, Postgres and PGlite (2.15+), and MongoDB (2.20.5+, where it is the index set — see [INDEXES.md §13a](./INDEXES.md#13a-applying-indexes-at-runtime-mongo)). MySQL, SQL Server and DuckDB use `forge push` or `db.$migrateFiles()`.
 * No CLI, no file I/O — everything happens in a Web Worker against an OPFS database.
 * Since 2.5.1, `$migrate()` runs a drift-apply pass too: introspect → diff → safely-additive ALTER COLUMN inside the same transaction. Destructive drift (DROP COLUMN, type changes, extra tables) surfaces under `report.pending` instead of being applied. See [BROWSER.md](./BROWSER.md#dbmigrate--runtime-ddl-apply--drift-detection) for the full shape.
 * `db.$diff()` returns a `DriftReport` directly when you want the diff without the apply.

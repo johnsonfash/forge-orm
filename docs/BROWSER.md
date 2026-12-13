@@ -1,6 +1,6 @@
 # Browser (sqlite-wasm + OPFS) — full reference
 
-Companion to the README's **[Browser chapter](../README.md#browser-sqlite-wasm--opfs)**. The README covers the one-paragraph intro and a quickstart. This file is the full reference: URL schemes, the worker file, every supported bundler's setup, `$migrate()` semantics in detail (including 2.5.1 drift detection), `browserDoctor()` shape, persistent storage and Safari ITP, multi-tab safety, the stock-vs-pro wasm feature matrix, the custom build path, and a troubleshooting cookbook.
+Companion to the README's **[Browser chapter](./GUIDE.md#browser-sqlite-wasm--opfs)**. The README covers the one-paragraph intro and a quickstart. This file is the full reference: URL schemes, the worker file, every supported bundler's setup, `$migrate()` semantics in detail (including 2.5.1 drift detection), `browserDoctor()` shape, persistent storage and Safari ITP, multi-tab safety, the stock-vs-pro wasm feature matrix, the custom build path, and a troubleshooting cookbook.
 
 For framework recipes (React + Vite, Next.js, Vue, Nuxt, SvelteKit, Angular, SolidStart, Astro, Remix, React Native, Tauri), see **[docs/BROWSER-FRAMEWORKS.md](./BROWSER-FRAMEWORKS.md)**.
 
@@ -494,4 +494,4 @@ the worker construction in the root layout instead of waiting for a route.
 
 ---
 
-Back to the [Browser chapter](../README.md#browser-sqlite-wasm--opfs) or the [README index](../README.md#contents).
+Back to the [Browser chapter](./GUIDE.md#browser-sqlite-wasm--opfs) or the [README index](./GUIDE.md#contents).

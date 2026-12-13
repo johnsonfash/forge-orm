@@ -4,7 +4,7 @@
 common index family — plain b-tree, partial, expression, covering,
 geospatial, vector, full-text, hashed, wildcard, invisible, multi-valued —
 and the per-dialect emitter picks the right native form. The README's
-[Indexes and unique constraints](../README.md#indexes-and-unique-constraints)
+[Indexes and unique constraints](./GUIDE.md#indexes-and-unique-constraints)
 section is the surface tour; this document is the complete reference for
 the shape, the per-dialect translation, and the production patterns that
 actually exercise it.
@@ -957,7 +957,7 @@ application layer there.
 
 ## See also
 
-* [Indexes and unique constraints (README)](../README.md#indexes-and-unique-constraints) — the surface tour.
+* [Indexes and unique constraints (README)](./GUIDE.md#indexes-and-unique-constraints) — the surface tour.
 * [QUERIES.md](./QUERIES.md) — how the query builder picks an index, and the operators that need one.
 * [GEO.md](./GEO.md) — spatial column types, IR, and the `near` / `nearTo` / `withinPolygon` API.
 * [VECTOR.md](./VECTOR.md) — `f.vector(N)` column type, ANN drivers, and brute-force fallback.

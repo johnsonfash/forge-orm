@@ -1,8 +1,8 @@
 # Backend integration
 
 This doc is a companion to the main [README](../README.md). It assumes you have
-read [Connecting](../README.md#connecting), [Transactions](../README.md#transactions),
-and [Watching queries](../README.md#watching-queries), and goes deeper on the
+read [Connecting](./GUIDE.md#connecting), [Transactions](./GUIDE.md#transactions),
+and [Watching queries](./GUIDE.md#watching-queries), and goes deeper on the
 patterns you need once forge is running behind an HTTP server, a queue worker,
 or a multi-tenant deployment: framework wiring, pool sizing, request-scoped
 transactions, background jobs, tenant isolation, replica routing,
@@ -784,8 +784,8 @@ npx forge diff --ignore=/^_atlas_/i,/^pg_repack_/i,event_logs
 ```
 
 The ignore list lives in your `forge.config.ts` for repeatability — see
-[Ignoring drift on `forge diff`](../README.md#ignoring-drift-on-forge-diff)
+[Ignoring drift on `forge diff`](./GUIDE.md#ignoring-drift-on-forge-diff)
 for the config shape.
 
 For the CLI surface itself — `push`, `diff`, `diff apply`, `rollback`, and
-`doctor` — refer back to [Creating tables and migrations](../README.md#creating-tables-and-migrations).
+`doctor` — refer back to [Creating tables and migrations](./GUIDE.md#creating-tables-and-migrations).

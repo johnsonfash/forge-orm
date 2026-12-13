@@ -2,7 +2,7 @@
 
 `findManyStream` (and its per-driver equivalents) gives you an AsyncIterable over a query result without buffering the whole set in memory. This page documents what streaming actually looks like under each driver — pg cursors, mysql2 streaming, better-sqlite3 iteration, Mongo cursors, DuckDB Arrow — plus backpressure, pooling caveats, and HTTP-streaming response patterns.
 
-The README chapter [Reading data](../README.md#reading-data) covers `findMany`
+The README chapter [Reading data](./GUIDE.md#reading-data) covers `findMany`
 and the pagination knobs. [Queries deep-dive](./QUERIES.md#findmanystream--cursor-backed-streaming)
 has the one-paragraph summary. This is the long form.
 

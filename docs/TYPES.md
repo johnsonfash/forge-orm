@@ -1,6 +1,6 @@
 # Types — TypeScript inference, deep dive
 
-The README chapter **[Type safety](../README.md#type-safety)** is the tour:
+The README chapter **[Type safety](./GUIDE.md#type-safety)** is the tour:
 `Row<typeof Model>`, `ForgeDb<typeof schema>`, the `Infer*` helpers, and how
 `db.user.findMany({ where, select, include })` autocompletes without a
 codegen step.
@@ -1353,9 +1353,9 @@ zero errors means every guarantee in this doc held at the last commit.
 
 ## Where to go next
 
-* **[README — Type safety](../README.md#type-safety)** — the chapter
+* **[README — Type safety](./GUIDE.md#type-safety)** — the chapter
   this file expands on.
-* **[README — Defining a schema](../README.md#defining-a-schema)** —
+* **[README — Defining a schema](./GUIDE.md#defining-a-schema)** —
   field builders, relations, and the modifiers (`.optional()`,
   `.default()`, `.updatedAt()`) that drive the inferred shapes.
 * **[docs/JSON-PATH.md](./JSON-PATH.md)** — type story for `f.json()`

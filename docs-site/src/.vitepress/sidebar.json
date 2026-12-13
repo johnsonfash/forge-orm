@@ -8,6 +8,10 @@
           "link": "/guide/introduction"
         },
         {
+          "text": "Common jobs",
+          "link": "/reference/common-jobs"
+        },
+        {
           "text": "Sandbox / runnable examples",
           "link": "/guide/sandbox--runnable-examples"
         },
@@ -124,44 +128,226 @@
   ],
   "/reference/": [
     {
-      "text": "Schema and data model",
-      "collapsed": true,
+      "text": "All docs",
+      "link": "/reference/"
+    },
+    {
+      "text": "Getting started",
+      "collapsed": false,
       "items": [
+        {
+          "text": "Common jobs",
+          "link": "/reference/common-jobs"
+        },
+        {
+          "text": "Full guide",
+          "link": "/guide/introduction"
+        },
         {
           "text": "Model definition",
           "link": "/reference/model"
-        },
-        {
-          "text": "Embeds",
-          "link": "/reference/embed"
-        },
-        {
-          "text": "Binary columns",
-          "link": "/reference/binary"
-        },
-        {
-          "text": "Relations",
-          "link": "/reference/relations"
-        },
-        {
-          "text": "Indexes",
-          "link": "/reference/indexes"
         },
         {
           "text": "Type safety",
           "link": "/reference/types"
         },
         {
-          "text": "Primary keys",
-          "link": "/reference/primary-keys"
+          "text": "Drivers",
+          "link": "/reference/drivers"
+        },
+        {
+          "text": "vs drizzle-kit",
+          "link": "/reference/vs-drizzle"
+        }
+      ]
+    },
+    {
+      "text": "Queries",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Queries",
+          "link": "/reference/queries"
+        },
+        {
+          "text": "Pagination",
+          "link": "/reference/pagination"
+        },
+        {
+          "text": "Aggregations",
+          "link": "/reference/aggregations"
+        },
+        {
+          "text": "Window functions",
+          "link": "/reference/windows"
+        },
+        {
+          "text": "Streaming",
+          "link": "/reference/streaming"
+        },
+        {
+          "text": "$explain",
+          "link": "/reference/explain"
+        },
+        {
+          "text": "Raw SQL",
+          "link": "/reference/raw-sql"
+        }
+      ]
+    },
+    {
+      "text": "Writes",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Mutations",
+          "link": "/reference/mutations"
+        },
+        {
+          "text": "Upsert",
+          "link": "/reference/upsert"
+        },
+        {
+          "text": "Batch ops",
+          "link": "/reference/batch"
+        },
+        {
+          "text": "Idempotency keys",
+          "link": "/reference/idempotency"
+        },
+        {
+          "text": "Soft delete",
+          "link": "/reference/soft-delete"
+        }
+      ]
+    },
+    {
+      "text": "Relations and embedded data",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Relations",
+          "link": "/reference/relations"
         },
         {
           "text": "Foreign keys",
           "link": "/reference/foreign-keys"
         },
         {
+          "text": "Embeds",
+          "link": "/reference/embed"
+        },
+        {
+          "text": "JSON path queries",
+          "link": "/reference/json-path"
+        },
+        {
+          "text": "Preventing N+1",
+          "link": "/reference/n-plus-one"
+        }
+      ]
+    },
+    {
+      "text": "Transactions and concurrency",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Transactions",
+          "link": "/reference/transactions"
+        },
+        {
+          "text": "Locking",
+          "link": "/reference/locking"
+        },
+        {
+          "text": "Concurrency control",
+          "link": "/reference/concurrency"
+        }
+      ]
+    },
+    {
+      "text": "Search, geo and vectors",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Full-text search",
+          "link": "/reference/fts"
+        },
+        {
+          "text": "Geo",
+          "link": "/reference/geo"
+        },
+        {
+          "text": "Vectors and RAG",
+          "link": "/reference/vector"
+        }
+      ]
+    },
+    {
+      "text": "Field types and values",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Primary keys",
+          "link": "/reference/primary-keys"
+        },
+        {
+          "text": "UUID / ULID / Snowflake",
+          "link": "/reference/uuid"
+        },
+        {
           "text": "Enums",
           "link": "/reference/enums"
+        },
+        {
+          "text": "Dates and times",
+          "link": "/reference/dates"
+        },
+        {
+          "text": "Decimal and money",
+          "link": "/reference/decimal"
+        },
+        {
+          "text": "Binary columns",
+          "link": "/reference/binary"
+        },
+        {
+          "text": "Brand types",
+          "link": "/reference/brand-types"
+        },
+        {
+          "text": "Runtime validation",
+          "link": "/reference/runtime-validation"
+        }
+      ]
+    },
+    {
+      "text": "Schema and migrations",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Indexes",
+          "link": "/reference/indexes"
+        },
+        {
+          "text": "Migrations",
+          "link": "/reference/migrations"
+        },
+        {
+          "text": "forge push",
+          "link": "/reference/push"
+        },
+        {
+          "text": "forge diff",
+          "link": "/reference/diff"
+        },
+        {
+          "text": "Rollback",
+          "link": "/reference/rollback"
+        },
+        {
+          "text": "Schema versioning",
+          "link": "/reference/versioning"
         },
         {
           "text": "CHECK constraints",
@@ -182,145 +368,23 @@
         {
           "text": "Triggers",
           "link": "/reference/triggers"
-        }
-      ]
-    },
-    {
-      "text": "Reads, writes, transactions",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Queries",
-          "link": "/reference/queries"
-        },
-        {
-          "text": "Mutations",
-          "link": "/reference/mutations"
-        },
-        {
-          "text": "Transactions",
-          "link": "/reference/transactions"
-        },
-        {
-          "text": "Raw SQL",
-          "link": "/reference/raw-sql"
-        },
-        {
-          "text": "`$explain`",
-          "link": "/reference/explain"
-        },
-        {
-          "text": "Upsert",
-          "link": "/reference/upsert"
-        },
-        {
-          "text": "Batch ops",
-          "link": "/reference/batch"
-        },
-        {
-          "text": "Aggregations",
-          "link": "/reference/aggregations"
-        },
-        {
-          "text": "Window functions",
-          "link": "/reference/windows"
-        },
-        {
-          "text": "Pagination",
-          "link": "/reference/pagination"
-        },
-        {
-          "text": "Streaming",
-          "link": "/reference/streaming"
-        },
-        {
-          "text": "Locking",
-          "link": "/reference/locking"
-        },
-        {
-          "text": "Concurrency control",
-          "link": "/reference/concurrency"
-        }
-      ]
-    },
-    {
-      "text": "Cross-cutting surfaces",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Full-text search",
-          "link": "/reference/fts"
-        },
-        {
-          "text": "Geo",
-          "link": "/reference/geo"
-        },
-        {
-          "text": "Vector / embeddings / RAG",
-          "link": "/reference/vector"
-        },
-        {
-          "text": "JSON path queries",
-          "link": "/reference/json-path"
-        },
-        {
-          "text": "Migrations",
-          "link": "/reference/migrations"
-        },
-        {
-          "text": "Drivers",
-          "link": "/reference/drivers"
-        }
-      ]
-    },
-    {
-      "text": "CLI and operations",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "CLI reference",
-          "link": "/reference/cli"
-        },
-        {
-          "text": "vs drizzle-kit",
-          "link": "/reference/vs-drizzle"
-        },
-        {
-          "text": "`forge push`",
-          "link": "/reference/push"
-        },
-        {
-          "text": "`forge diff`",
-          "link": "/reference/diff"
-        },
-        {
-          "text": "`forge doctor`",
-          "link": "/reference/doctor"
-        },
-        {
-          "text": "Rollback",
-          "link": "/reference/rollback"
         },
         {
           "text": "Seeding",
           "link": "/reference/seed"
         },
         {
-          "text": "Deployment",
-          "link": "/reference/deployment"
+          "text": "CLI reference",
+          "link": "/reference/cli"
         },
         {
-          "text": "Backup and restore",
-          "link": "/reference/backup-restore"
-        },
-        {
-          "text": "Schema versioning",
-          "link": "/reference/versioning"
+          "text": "forge doctor",
+          "link": "/reference/doctor"
         }
       ]
     },
     {
-      "text": "Per-dialect deep dives",
+      "text": "Per database",
       "collapsed": true,
       "items": [
         {
@@ -346,6 +410,86 @@
         {
           "text": "SQL Server",
           "link": "/reference/mssql"
+        },
+        {
+          "text": "IndexedDB",
+          "link": "/reference/indexeddb"
+        },
+        {
+          "text": "SQLCipher",
+          "link": "/reference/sqlcipher"
+        }
+      ]
+    },
+    {
+      "text": "Browser and mobile",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Browser (sqlite-wasm)",
+          "link": "/reference/browser"
+        },
+        {
+          "text": "Browser frameworks",
+          "link": "/reference/browser-frameworks"
+        },
+        {
+          "text": "React",
+          "link": "/reference/react"
+        },
+        {
+          "text": "Mobile",
+          "link": "/reference/mobile"
+        }
+      ]
+    },
+    {
+      "text": "Servers and operations",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Backend",
+          "link": "/reference/backend"
+        },
+        {
+          "text": "Deployment",
+          "link": "/reference/deployment"
+        },
+        {
+          "text": "AWS Lambda",
+          "link": "/reference/lambda"
+        },
+        {
+          "text": "Workers / Edge",
+          "link": "/reference/workers"
+        },
+        {
+          "text": "Connection pooling",
+          "link": "/reference/pooling"
+        },
+        {
+          "text": "Backup and restore",
+          "link": "/reference/backup-restore"
+        },
+        {
+          "text": "Multi-tenant",
+          "link": "/reference/multi-tenant"
+        },
+        {
+          "text": "Sharding",
+          "link": "/reference/sharding"
+        },
+        {
+          "text": "Watch / change feeds",
+          "link": "/reference/watch"
+        },
+        {
+          "text": "Caching",
+          "link": "/reference/caching"
+        },
+        {
+          "text": "Benchmarks",
+          "link": "/reference/benchmarks"
         }
       ]
     },
@@ -372,58 +516,28 @@
         {
           "text": "Errors",
           "link": "/reference/errors"
-        }
-      ]
-    },
-    {
-      "text": "Performance",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Connection pooling",
-          "link": "/reference/pooling"
-        },
-        {
-          "text": "Benchmarks",
-          "link": "/reference/benchmarks"
-        },
-        {
-          "text": "Caching",
-          "link": "/reference/caching"
-        },
-        {
-          "text": "Preventing N+1",
-          "link": "/reference/n-plus-one"
-        }
-      ]
-    },
-    {
-      "text": "Patterns",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Soft delete",
-          "link": "/reference/soft-delete"
         },
         {
           "text": "Audit log",
           "link": "/reference/audit-log"
+        }
+      ]
+    },
+    {
+      "text": "Security",
+      "collapsed": true,
+      "items": [
+        {
+          "text": "Security",
+          "link": "/reference/security"
         },
         {
-          "text": "Multi-tenant",
-          "link": "/reference/multi-tenant"
+          "text": "Encryption",
+          "link": "/reference/encryption"
         },
         {
-          "text": "Sharding",
-          "link": "/reference/sharding"
-        },
-        {
-          "text": "Idempotency keys",
-          "link": "/reference/idempotency"
-        },
-        {
-          "text": "Watch / change feeds",
-          "link": "/reference/watch"
+          "text": "Database auth",
+          "link": "/reference/auth"
         }
       ]
     },
@@ -442,92 +556,6 @@
         {
           "text": "Fixtures and factories",
           "link": "/reference/fixtures"
-        }
-      ]
-    },
-    {
-      "text": "Security",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Security",
-          "link": "/reference/security"
-        },
-        {
-          "text": "Encryption",
-          "link": "/reference/encryption"
-        },
-        {
-          "text": "SQLCipher",
-          "link": "/reference/sqlcipher"
-        },
-        {
-          "text": "Database auth",
-          "link": "/reference/auth"
-        }
-      ]
-    },
-    {
-      "text": "Type-level reference",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Runtime validation (zod)",
-          "link": "/reference/runtime-validation"
-        },
-        {
-          "text": "Brand types",
-          "link": "/reference/brand-types"
-        },
-        {
-          "text": "Dates and times",
-          "link": "/reference/dates"
-        },
-        {
-          "text": "Decimal and money",
-          "link": "/reference/decimal"
-        },
-        {
-          "text": "UUID / ULID / Snowflake",
-          "link": "/reference/uuid"
-        }
-      ]
-    },
-    {
-      "text": "Runtime targets",
-      "collapsed": true,
-      "items": [
-        {
-          "text": "Backend",
-          "link": "/reference/backend"
-        },
-        {
-          "text": "Browser",
-          "link": "/reference/browser"
-        },
-        {
-          "text": "IndexedDB (zero-install browser)",
-          "link": "/reference/indexeddb"
-        },
-        {
-          "text": "Browser frameworks",
-          "link": "/reference/browser-frameworks"
-        },
-        {
-          "text": "React",
-          "link": "/reference/react"
-        },
-        {
-          "text": "Mobile",
-          "link": "/reference/mobile"
-        },
-        {
-          "text": "Cloudflare Workers / Vercel Edge",
-          "link": "/reference/workers"
-        },
-        {
-          "text": "AWS Lambda",
-          "link": "/reference/lambda"
         }
       ]
     }

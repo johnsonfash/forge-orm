@@ -1,6 +1,6 @@
 # React integration patterns
 
-Companion to the **[Browser chapter](../README.md#browser-sqlite-wasm--opfs)** in
+Companion to the **[Browser chapter](./GUIDE.md#browser-sqlite-wasm--opfs)** in
 the README. This file is the deep-dive on React patterns — hooks, TanStack
 Query / SWR integration, Suspense, server components, optimistic updates,
 realtime sync, code-splitting, and testing. It assumes you have already wired
@@ -653,7 +653,7 @@ section covers the hybrid shape.
 ## Streaming with Suspense
 
 `db.x.findManyStream(...)` returns an async iterator instead of a single
-array (see the [Streaming large results](../README.md#streaming-large-results)
+array (see the [Streaming large results](./GUIDE.md#streaming-large-results)
 section of the README). In a server component, you bridge the iterator to
 React's streaming SSR with chunked Suspense:
 
@@ -1237,7 +1237,7 @@ boundary. Halving the payload halves the time spent in `postMessage`.
 
 `take` + `skip` walks the offset every time. For large lists, switch to
 cursor pagination — see
-[Sorting and pagination](../README.md#sorting-and-pagination) in the README.
+[Sorting and pagination](./GUIDE.md#sorting-and-pagination) in the README.
 
 ```ts
 // First page

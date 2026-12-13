@@ -1,6 +1,6 @@
 # Transactions deep-dive — `$transaction`, savepoints, isolation, deadlock retry, distributed footguns
 
-The [Transactions chapter](../README.md#transactions) in the README is the
+The [Transactions chapter](./GUIDE.md#transactions) in the README is the
 tour: callback in, callback out, throw to roll back. This doc is the
 companion reference for everything sitting behind that 20-line section —
 the callback form vs. the array form, how a transaction reaches code

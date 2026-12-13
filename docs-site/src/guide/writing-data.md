@@ -31,6 +31,17 @@ await db.user.deleteMany({ where: { active: false } });
 Create and update can also return only selected fields or include relations,
 the same way reads do, by passing `select` or `include` alongside `data`.
 
+When you do not need the row back, say so with `select: false` (2.27.0). The
+write happens, the call resolves to `null`, and nothing is read back: no
+`RETURNING` on Postgres, SQLite and DuckDB, one statement instead of two on
+MySQL, `updateOne` instead of `findOneAndUpdate` on Mongo. A miss still throws.
+
+```ts
+await db.post.update({ where: { id }, data: { views: { increment: 1 } }, select: false });
+```
+
+Details in [docs/MUTATIONS.md](/reference/mutations#writes-that-return-nothing--select-false).
+
 ### One row back, or `null` — `updateFirst` / `deleteFirst`
 
 `update` and `delete` write one row and hand it back, and **throw**
@@ -129,13 +140,16 @@ await db.user.create({
 
 Supported on a relation: `create`, `createMany`, `connect`, `connectOrCreate`
 (find one or make it), `disconnect`, `set`, `delete`, `deleteMany`, `update`,
-`updateMany`, `upsert`.
+`updateMany`, `upsert`. Inside `update`, the nested `update` / `upsert` /
+`delete` calls touch this parent's children only, and run updates before
+deletes, as Prisma does.
 
 ### Deletes and cascades
 
 If a relation declares `onDelete: 'Cascade'`, deleting the parent deletes the
 children too. On SQL this is enforced by a foreign key. On Mongo, which has no
-foreign keys, forge walks the relations and deletes the children for you.
+foreign keys, and DuckDB, which refuses cascades, forge walks the relations and
+deletes the children for you, skipping relations that have no children.
 
 ```ts
 await db.user.delete({ where: { id: 'u1' } });   // posts with onDelete:'Cascade' go too

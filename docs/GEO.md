@@ -1,6 +1,6 @@
 # Geo deep-dive — SRIDs, distance models, dialect behaviour
 
-The [Geo chapter](../README.md#geo-geopoint-near-nearto-withinpolygon) in
+The [Geo chapter](./GUIDE.md#geo-geopoint-near-nearto-withinpolygon) in
 the README covers the surface API — `f.geoPoint()`, the `near` filter,
 the `nearTo` orderBy, `withinPolygon` containment. This doc is the
 companion that goes one layer down: which SRID to pick for which
@@ -82,7 +82,7 @@ at the SQL layer. If you mix SRIDs, normalise at write time with
 ## Dialect feature matrix
 
 What each dialect actually does for geo. Read in parallel with the
-[per-dialect emit table](../README.md#what-forge-emits-per-dialect)
+[per-dialect emit table](./GUIDE.md#what-forge-emits-per-dialect)
 in the README.
 
 | | Types | Spatial index | Distance | Polygon | MultiPolygon | 3D Z | Cartesian + ellipsoidal |
@@ -146,7 +146,7 @@ extension isn't available. Three common reasons:
   RDS).
 - Stripped SQLite — Expo SQLite, op-sqlite default builds, the stock
   `@sqlite.org/sqlite-wasm` (no R-Tree). The
-  [custom wasm build](../README.md#custom-wasm-build-vec0--r-tree)
+  [custom wasm build](./GUIDE.md#custom-wasm-build-vec0--r-tree)
   flips this on for browser.
 - DuckDB without `INSTALL spatial` — uncommon since DuckDB bundles it
   from 0.9, but possible in restricted environments.
@@ -486,7 +486,7 @@ const near3d = await db.place.findMany({
 });
 ```
 
-The [Vector chapter](../README.md#vector-similarity-search) covers
+The [Vector chapter](./GUIDE.md#vector-similarity-search) covers
 the rest. Vector indexes (HNSW on PG, M-Tree on DuckDB, sqlite-vec
 on SQLite) give you index-supported KNN that geo can't.
 
@@ -954,7 +954,7 @@ const Position = model('positions', {
 });
 ```
 
-The TTL index — a [Mongo-only feature](../README.md#indexes-and-unique-constraints)
+The TTL index — a [Mongo-only feature](./GUIDE.md#indexes-and-unique-constraints)
 on the IR — drops old rows in the background. Spatial index stays
 small; query latency stays flat under sustained 1k/sec.
 
@@ -1027,7 +1027,7 @@ in-memory adapter. Adopt the same shape — `docker compose up`
 in CI, real engine, fixtures from the deterministic set above.
 
 For browser testing, the
-[custom wasm build](../README.md#custom-wasm-build-vec0--r-tree) with
+[custom wasm build](./GUIDE.md#custom-wasm-build-vec0--r-tree) with
 R-Tree compiled in is the only way to test the native code path
 in jest-environment-jsdom; without it you're testing the fallback
 mode regardless of intent. Set `FORGE_WASM_PRO_URL` to point at

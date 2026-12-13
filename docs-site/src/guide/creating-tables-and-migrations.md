@@ -16,6 +16,7 @@ npx forge diff --check                      # exit non-zero if there is drift (u
 npx forge diff --ignore=logs,/^_atlas_/i    # skip noisy meta-collections (see below)
 npx forge diff apply                        # generate and run a migration that reconciles the difference
 npx forge rollback                          # undo the most recent applied migration
+npx forge migrate                           # apply migrations/*.sql in order (every SQL dialect; see docs/MIGRATIONS.md)
 npx forge migrate status                    # what has run, what has not, what should not have
 npx forge doctor                            # adapter pre-flight + live capability probe (see below)
 npx forge --help
@@ -202,10 +203,12 @@ If the scan finds more than one candidate (e.g. a real schema + a fixture
 schema in `examples/`), forge prints both paths and asks you to disambiguate
 via `package.json` or `--schema=`.
 
-TypeScript schemas are loaded with `ts-node` registered in **transpile-only**
-mode under the hood, so push runs in milliseconds even on schemas with dozens
-of models (no full type-check at push time — the consumer's own build catches
-type errors separately).
+TypeScript schemas are loaded with the project's own `tsx` when it has one,
+which follows NodeNext-style imports (`./users.model.js` resolving to
+`./users.model.ts`), and otherwise with `ts-node` registered in
+**transpile-only** mode. Either way nothing is type-checked at load time, so
+every command starts in milliseconds; the consumer's own build catches type
+errors.
 
 `forge:diff:apply` writes a timestamped SQL file with an `up` and a `down`
 section into a `migrations/` folder and records it in a `_forge_migrations`

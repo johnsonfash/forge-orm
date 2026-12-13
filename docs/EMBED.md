@@ -1,6 +1,6 @@
 # Embedded objects — deep dive
 
-The README chapter **[Embedded objects](../README.md#embedded-objects)** covers
+The README chapter **[Embedded objects](./GUIDE.md#embedded-objects)** covers
 the `embed('Name', { ... })` declaration, `f.embed(Type)`, `f.embedMany(Type)`
 and the JSON-path read shape. This doc is the long-form reference: per-dialect
 storage, the read and write paths in full, how embeds interact with validation,

@@ -1,6 +1,6 @@
 # Full-text search — deep dive
 
-The README chapter **[Full-text search](../README.md#full-text-search)**
+The README chapter **[Full-text search](./GUIDE.md#full-text-search)**
 covers the surface API: mark a column `.searchable()`, query it with
 `where: { col: { search: 'query' } }`, and forge emits the right index
 for whichever of the six databases you're on. This doc is the long-form
@@ -1146,7 +1146,7 @@ restore.
 
 ---
 
-The README's **[Full-text search](../README.md#full-text-search)**
+The README's **[Full-text search](./GUIDE.md#full-text-search)**
 chapter remains the surface map; this file is the long form. The
 companion docs are **[VECTOR.md](./VECTOR.md)** for vector and hybrid
 search, **[JSON-PATH.md](./JSON-PATH.md)** for indexing JSON columns

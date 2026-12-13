@@ -3,7 +3,7 @@
 forge ships SQLite drivers (`expoSqliteDriver`, `opSqliteDriver`,
 `libsqlDriver`, `betterSqlite3Driver`, `wasmSqliteDriver`) and the same
 `SqliteDriver` port is open for anything else that can run SQL. The
-[README's pluggable drivers section](../README.md#pluggable-drivers) names
+[README's pluggable drivers section](./GUIDE.md#pluggable-drivers) names
 each factory; the [browser-frameworks recipes](./BROWSER-FRAMEWORKS.md)
 cover Vite / Next / Vue / Svelte / Angular and a brief
 [React Native + op-sqlite](./BROWSER-FRAMEWORKS.md#react-native--op-sqlite-bonus)
@@ -43,7 +43,7 @@ Realm / Drizzle / Prisma.
 | Capacitor (iOS + Android) | thin wrapper around `@capacitor-community/sqlite` | `addListener('sqliteDatabaseChange')` | yes | built-in (SQLCipher) | R-Tree on iOS by default; Android needs flag |
 | Ionic (Capacitor stack) | same as Capacitor | same | same | same | same |
 | Ionic (Cordova stack) | thin wrapper around `cordova-sqlite-storage` | manual triggers | yes | `cordova-sqlite-evcore-extbuild-free` only | R-Tree only on evcore build |
-| Tauri 2 webview | `wasmSqliteDriver` + OPFS | `BroadcastChannel` | yes | wasm has no SQLCipher — use Tauri sidecar instead | sqlite-vec + R-Tree via [`worker-pro`](../README.md#custom-wasm-build-vec0--r-tree) |
+| Tauri 2 webview | `wasmSqliteDriver` + OPFS | `BroadcastChannel` | yes | wasm has no SQLCipher — use Tauri sidecar instead | sqlite-vec + R-Tree via [`worker-pro`](./GUIDE.md#custom-wasm-build-vec0--r-tree) |
 | Tauri 2 Rust sidecar | `betterSqlite3Driver` (Node sidecar) OR custom `SqliteDriver` over `tauri-plugin-sql` IPC | Tauri events | yes | better-sqlite3 + sqlcipher build OR `tauri-plugin-sql-sqlcipher` fork | full native — anything sqlite3 ships |
 | libsql / Turso (any platform with `fetch`) | `libsqlDriver` | server-side | yes | server-side | server-side |
 
@@ -63,7 +63,7 @@ A few rules of thumb:
 - **`f.geoPoint({ fallback: true })`** — when the on-device sqlite lacks
   SpatiaLite (the default on every mobile build), set `fallback: true`. The
   column is stored as `{lng, lat}` JSON and the adapter post-filters via
-  Haversine. See [Fallback mode](../README.md#fallback-mode-no-extension).
+  Haversine. See [Fallback mode](./GUIDE.md#fallback-mode-no-extension).
 - **`f.vector(N)` on device** — only with a custom op-sqlite or wasm build
   that links sqlite-vec. The README has the worker-pro build instructions
   for wasm; for op-sqlite, follow op-sqlite's custom-compilation guide and
@@ -166,7 +166,7 @@ export async function bootDb() {
 The module-scope `dbPromise` survives fast-refresh because Metro preserves
 module instances unless you change the file that defines them.
 `db.$migrate()` is idempotent (see
-[`db.$migrate()`](../README.md#dbmigrate--runtime-ddl-apply)) — re-running
+[`db.$migrate()`](./GUIDE.md#dbmigrate--runtime-ddl-apply)) — re-running
 on every fast-refresh costs a single `sqlite_master` scan.
 
 **6. Debugging via `adb` and `xcrun simctl`**
@@ -978,12 +978,12 @@ nearly mechanical: forge intentionally mirrors Prisma's API.
 `db.user.upsert({ where, create, update })` is identical;
 `db.$transaction` is identical. The schema is what changes — Prisma's
 `schema.prisma` becomes TypeScript `model(...)` calls. The
-[direct-from-model inference](../README.md#direct-from-model-inference-infer)
+[direct-from-model inference](./GUIDE.md#direct-from-model-inference-infer)
 section in the README shows how `InferRow<typeof User>` replaces Prisma's
 generated `User` type. Once the models compile, the queries usually run
 without further edits.
 
 ---
 
-Back to the [README index](../README.md#contents) or the framework-by-
+Back to the [README index](./GUIDE.md#contents) or the framework-by-
 framework [browser recipes](./BROWSER-FRAMEWORKS.md).

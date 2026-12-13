@@ -2,7 +2,7 @@
 
 `softDelete` and `restore` give you reversible deletes — a `deletedAt` timestamp instead of a destructive DELETE. forge-orm wires partial-filter indexes, query-time defaults, and per-dialect emit to make soft-delete safe across all six adapters.
 
-The [Soft delete](../README.md#soft-delete) section of the README is the
+The [Soft delete](./GUIDE.md#soft-delete) section of the README is the
 short tour. This page is the full reference for how the column declaration
 plumbs through to reads, writes, indexes, events and the compile API, plus
 the operational patterns that keep soft-delete from rotting over time.
@@ -1129,4 +1129,4 @@ behavior?". If no, hard-delete. Soft-delete is a feature, not a default.
 * [docs/VECTOR.md](./VECTOR.md) — vector search; same caveat as FTS.
 * [docs/QUERIES.md](./QUERIES.md) — read verbs and the compile API
   (`db.<model>.compile.softDelete({ ... })`).
-* [README — Soft delete](../README.md#soft-delete) — the short tour.
+* [README — Soft delete](./GUIDE.md#soft-delete) — the short tour.

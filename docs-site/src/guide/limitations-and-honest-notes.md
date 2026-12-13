@@ -10,14 +10,10 @@ title: "Limitations and honest notes"
 * **Primary keys are auto-generated strings, not sequential numbers, by default.**
   forge fills in a UUID (or ObjectId on Mongo) when you omit `id`. An
   auto-incrementing integer key is SQL-only via `f.id({ type: 'bigserial' })`.
-* **One schema per process.** `createDb({ schema })` sets the active schema for
-  the whole process. That fits one schema per service. For several different
-  schemas at once, run them in separate processes.
+* **Schemas are per connection.** Each `createDb({ schema })` binds its own
+  schema map, so several dbs with different schemas can be open at once.
 * **Some nested writes are partial.** Deeply nested `upsert`, `update`, and
   `set` cover the common cases but not every Prisma shape.
-* **MSSQL upsert is not implemented in 2.3** — it throws `NotImplemented`
-  pointing at v2.4 (`MERGE` rewrite). INSERT / UPDATE / DELETE / SELECT work
-  today.
 * **Mongo cross-field geo `nearTo`** — a `near` filter on field A combined
   with a `nearTo` orderBy on field B will only honor B (single `$geoNear`
   stage limit). Same field on both sides works fine.

@@ -2,7 +2,7 @@
 
 OpenTelemetry-based distributed tracing for forge-orm queries — wrap every query in a span, propagate W3C trace context across the stack, export to Jaeger / Tempo / Honeycomb / DataDog. Built on the [EVENTS.md](EVENTS.md) hook surface.
 
-This doc is a companion to the main [README](../README.md). It assumes you have read [Watching queries](../README.md#watching-queries) and the [Observability](BACKEND.md#observability) section of [BACKEND.md](BACKEND.md), and goes deeper on the wiring you need to take forge from "I have a query event" to "I can see this query in a Honeycomb waterfall, with the upstream HTTP request as its parent".
+This doc is a companion to the main [README](../README.md). It assumes you have read [Watching queries](./GUIDE.md#watching-queries) and the [Observability](BACKEND.md#observability) section of [BACKEND.md](BACKEND.md), and goes deeper on the wiring you need to take forge from "I have a query event" to "I can see this query in a Honeycomb waterfall, with the upstream HTTP request as its parent".
 
 forge does not ship its own tracer. It ships `wireOtel(db, …)`, a thin adapter on top of `db.$on('query')` that takes any OpenTelemetry tracer you hand it and emits one span per query with the right attributes. Everything below — context propagation, sampling, exporters — is OTel SDK work, and the recipes here are the small amount of glue you need around that shape.
 
@@ -1066,7 +1066,7 @@ whole chain is one trace.
 
 ## Cross-links
 
-- [README — Watching queries](../README.md#watching-queries) — the
+- [README — Watching queries](./GUIDE.md#watching-queries) — the
   underlying `db.$on('query')` / `db.$on('error')` surface.
 - [docs/EVENTS.md](EVENTS.md) — the full event hook reference; what
   attributes you can read off of an event, what `semanticOp` means, when

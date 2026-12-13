@@ -627,7 +627,7 @@ Some things forge is measurably slower at than the closest competitor:
   execution wins by enough to show up in the overhead column.
 
 For the broader honest list — feature gaps, dialect quirks, what's still on
-roadmap — see the [Limitations and honest notes](../README.md#limitations-and-honest-notes)
+roadmap — see the [Limitations and honest notes](./GUIDE.md#limitations-and-honest-notes)
 section of the README.
 
 If a regression shows up that you can reproduce, open an issue with the bench
@@ -785,7 +785,7 @@ problem space:
   cold, the disk is full, a noisy neighbour is running, or the driver
   shipped a regression. Run the driver smoke harness
   (`npm run smoke:drivers`) to confirm the driver itself is healthy; see the
-  Testing section of the [README](../README.md#driver-smoke-harness).
+  Testing section of the [README](./GUIDE.md#driver-smoke-harness).
 * **The overhead column tracks forge.** If raw is steady but overhead jumps,
   it's the IR, the executor, the row decoder, or the event path. Use the
   profiler pointers above.
@@ -971,11 +971,11 @@ a separate commit whenever a deliberate change shifts the overhead.
 * [POOLING](POOLING.md) — how the pool size and pool kind affect the
   absolute numbers in the bench, and why the compare bench reuses forge's
   pool for Drizzle.
-* [Performance](../README.md#performance) — the README's short, honest
+* [Performance](./GUIDE.md#performance) — the README's short, honest
   framing of what the bench numbers do and don't say.
-* [Limitations and honest notes](../README.md#limitations-and-honest-notes) —
+* [Limitations and honest notes](./GUIDE.md#limitations-and-honest-notes) —
   the broader honest list referenced in
   [Known regressions and honest notes](#known-regressions-and-honest-notes).
-* [Driver smoke harness](../README.md#driver-smoke-harness) — the
+* [Driver smoke harness](./GUIDE.md#driver-smoke-harness) — the
   install-and-connect harness referenced in
   [Driver-level vs ORM-level benchmarks](#driver-level-vs-orm-level-benchmarks).

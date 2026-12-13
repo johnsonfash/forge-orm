@@ -1,6 +1,6 @@
 # Mutations
 
-The [Writing data](../README.md#writing-data) section of the README is the
+The [Writing data](./GUIDE.md#writing-data) section of the README is the
 short tour. This page is the full reference for every write verb forge
 exposes, the dialect SQL each one compiles to, and the patterns that keep
 those writes correct under load.
@@ -111,7 +111,7 @@ the value is stamped onto `data` if it is missing. This means:
   the database, and `create` reads them back via `RETURNING` / `OUTPUT` /
   the follow-up SELECT.
 
-See [Picking a primary-key strategy](../README.md#picking-a-primary-key-strategy)
+See [Picking a primary-key strategy](./GUIDE.md#picking-a-primary-key-strategy)
 for when to use which.
 
 ---
@@ -379,7 +379,7 @@ row. On Mongo, `delete` is `findOneAndDelete` and `deleteMany` is
 ### Cascading
 
 Relations declared with `onDelete: 'Cascade'` (see
-[Relations](../README.md#relations)) cascade to children when a parent is
+[Relations](./GUIDE.md#relations)) cascade to children when a parent is
 deleted. On SQL this is a database-enforced `FOREIGN KEY … ON DELETE
 CASCADE`, so the cascade happens inside the statement. Mongo has no
 foreign keys and DuckDB refuses cascading ones, so on both forge walks the
@@ -1433,7 +1433,7 @@ that throws `[forge:strict] unknown where key 'withDeleted'`; without
 strict it compiles to a filter on a column no table has and the database
 errors. Either way you do not get the opt-out. See
 [docs/SOFT-DELETE.md](./SOFT-DELETE.md) and
-[Soft delete](../README.md#soft-delete) for the full surface.
+[Soft delete](./GUIDE.md#soft-delete) for the full surface.
 
 ### (f) Audit trail on every update
 

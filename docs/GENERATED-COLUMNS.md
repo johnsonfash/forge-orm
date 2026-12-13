@@ -2,7 +2,7 @@
 
 Derived values computed from other columns — STORED on disk or VIRTUAL on read — useful for indexable JSON extracts, lowercase case-folding, computed totals. This page covers `f.*({ generated: ... })`, the per-dialect STORED/VIRTUAL matrix, the indexability rules, and the patterns for the common use cases.
 
-The README chapter on [model definition](../README.md#defining-a-schema) and the [`.dbgenerated`](./MODEL.md#generated--computed-columns) modifier in MODEL.md introduce the surface. This page is the full reference: every dialect's emit, what `forge diff` does and doesn't catch, and the half-dozen patterns that come up in practice.
+The README chapter on [model definition](./GUIDE.md#defining-a-schema) and the [`.dbgenerated`](./MODEL.md#generated--computed-columns) modifier in MODEL.md introduce the surface. This page is the full reference: every dialect's emit, what `forge diff` does and doesn't catch, and the half-dozen patterns that come up in practice.
 
 Related deep-dives:
 
@@ -679,7 +679,7 @@ The MSSQL story is the rough one — generated columns are usable but not first-
 
 ## See also
 
-* [README — Defining a schema](../README.md#defining-a-schema) — the surface chapter on `f.*` and `model(...)`.
+* [README — Defining a schema](./GUIDE.md#defining-a-schema) — the surface chapter on `f.*` and `model(...)`.
 * [MODEL.md — Generated / computed columns](./MODEL.md#generated--computed-columns) — the modifier in the broader field catalogue.
 * [INDEXES.md — Postgres tsvector with generated column + GIN](./INDEXES.md#f-postgres-tsvector-with-generated-column--gin) — the canonical full-text pattern.
 * [JSON-PATH.md](./JSON-PATH.md) — querying `f.json()` paths without a generated column.

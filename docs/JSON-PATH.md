@@ -1,6 +1,6 @@
 # JSON path queries — deep dive
 
-The README chapter **[JSON path queries](../README.md#json-path-queries)**
+The README chapter **[JSON path queries](./GUIDE.md#json-path-queries)**
 covers the `where: { col: { path: '...', equals: ... } }` shape and the
 operator set. This doc goes deeper: the exact SQL each dialect emits per
 operator, how to index JSON paths so those reads stay fast, when to reach
@@ -168,7 +168,7 @@ at MariaDB — see [Common bugs](#common-bugs-and-their-fixes).
 
 SQLite has shipped the JSON1 extension built-in since 3.38; forge
 assumes it's available on every modern sqlite (including the wasm
-adapter — see **[Browser](../README.md#browser-sqlite-wasm--opfs)**).
+adapter — see **[Browser](./GUIDE.md#browser-sqlite-wasm--opfs)**).
 
 ```ts
 await db.doc.findMany({
@@ -559,7 +559,7 @@ where vocabulary on a path-extracted column:
 | `arraySize` | `db.$queryRaw` — `jsonb_array_length(meta->'tags')` / `JSON_LENGTH` / `$size`      | not in the typed surface; portable raw form    |
 | `regex`     | not in the typed surface — `db.$queryRaw` with `~` (PG) / `REGEXP` / `$regex`      |                                                |
 
-The README's [Operator reference](../README.md#operator-reference) is
+The README's [Operator reference](./GUIDE.md#operator-reference) is
 the canonical list for scalar where ops; the path form reuses them
 once the value is extracted.
 
@@ -791,7 +791,7 @@ The `(received_at, id)` tie-break is important: if the upstream
 delivers two events with the same timestamp (it happens — Stripe
 batches at second granularity), a sort on `received_at` alone yields
 an unstable order across pages. Forge's [pagination
-helper](../README.md#sorting-and-pagination) builds the tie-break
+helper](./GUIDE.md#sorting-and-pagination) builds the tie-break
 into the cursor automatically.
 
 For typed events (you control the schema, not a vendor), use

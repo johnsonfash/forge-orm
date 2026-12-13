@@ -1,6 +1,6 @@
 # Raw SQL deep-dive — `$queryRaw`, `$executeRaw`, `$runCommandRaw`, `forgeSql`, `SqlFragment`
 
-The [Running raw SQL chapter](../README.md#running-raw-sql) in the README
+The [Running raw SQL chapter](./GUIDE.md#running-raw-sql) in the README
 covers the surface — a tagged template, values become bound parameters,
 SQL only. This doc is the companion reference for everything sitting
 behind that one-paragraph tour: the difference between query and
@@ -519,7 +519,7 @@ The Mongo case is a quirk: replica-set transactions are required for
 `$runCommandRaw` inside `tx`. Standalone `mongod` doesn't let
 `db.command({...}, { session })` participate in a transaction; it'll
 either ignore the session or throw `TransactionNotSupported`. Same
-caveat the README's [Transactions chapter](../README.md#transactions)
+caveat the README's [Transactions chapter](./GUIDE.md#transactions)
 calls out for typed writes.
 
 ---
@@ -1011,7 +1011,7 @@ correct. Raw doesn't. The rules below keep it survivable.
 3. **Don't catch errors mid-transaction on Postgres.** Postgres
    marks the whole transaction failed after any error. The next
    statement throws "current transaction is aborted." The
-   [Transactions chapter](../README.md#transactions) calls this out
+   [Transactions chapter](./GUIDE.md#transactions) calls this out
    for typed queries; the same applies to raw.
 4. **Check the result size before `.map(...)`.** `$queryRaw` returns
    whatever the database produces. A wrong `WHERE` clause that scans

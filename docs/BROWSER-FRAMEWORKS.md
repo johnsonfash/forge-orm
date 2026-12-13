@@ -6,7 +6,7 @@ bundler config, schema, db singleton, component.
 
 For the underlying mechanics — OPFS URL schemes, the worker, the Vite/Next/Webpack
 plugins, `$migrate`, `browserDoctor`, Safari ITP, multi-tab safety, the custom
-vec0 + R-Tree build — see the **[Browser (sqlite-wasm + OPFS)](../README.md#browser-sqlite-wasm--opfs)**
+vec0 + R-Tree build — see the **[Browser (sqlite-wasm + OPFS)](./GUIDE.md#browser-sqlite-wasm--opfs)**
 chapter in the README.
 
 ## Contents
@@ -762,7 +762,7 @@ Add under `architect.build.options`:
 
 For production COOP/COEP, use a custom server (Express / Angular SSR) and
 set the headers there — same as the Express snippet in the
-[Webpack/CRA setup](../README.md#webpack--cra--rsbuild-setup) section.
+[Webpack/CRA setup](./GUIDE.md#webpack--cra--rsbuild-setup) section.
 
 **3. `src/app/db.service.ts` — Angular service singleton**
 
@@ -1012,4 +1012,4 @@ For the wasm-in-webview path, the same Vite/Next setup above works — Tauri's w
 
 ---
 
-Back to the [Browser chapter](../README.md#browser-sqlite-wasm--opfs) or the [README index](../README.md#contents).
+Back to the [Browser chapter](./GUIDE.md#browser-sqlite-wasm--opfs) or the [README index](./GUIDE.md#contents).

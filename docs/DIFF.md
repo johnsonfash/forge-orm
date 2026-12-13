@@ -2,7 +2,7 @@
 
 `forge diff` and `db.$diff()` compare your schema (the source of truth) against what is actually in the database, then emit a structured drift report. `forge diff apply` and the runtime `db.$migrate()` browser path use the same machinery to apply the safe subset automatically.
 
-This file is the deep reference for both the CLI and the runtime path. The README's [Creating tables and migrations](../README.md#creating-tables-and-migrations) chapter is the surface tour and [MIGRATIONS.md](./MIGRATIONS.md) covers the full migration lifecycle (push → diff → apply → rollback) — read those first if you want context for the workflow. This document is about the *differ* itself: the IR-vs-introspect comparator, the `DriftItem` taxonomy, what counts as drift on each dialect, what `diff apply` is willing to emit unattended, and what the 2.5.1 runtime drift-apply pass returns.
+This file is the deep reference for both the CLI and the runtime path. The README's [Creating tables and migrations](./GUIDE.md#creating-tables-and-migrations) chapter is the surface tour and [MIGRATIONS.md](./MIGRATIONS.md) covers the full migration lifecycle (push → diff → apply → rollback) — read those first if you want context for the workflow. This document is about the *differ* itself: the IR-vs-introspect comparator, the `DriftItem` taxonomy, what counts as drift on each dialect, what `diff apply` is willing to emit unattended, and what the 2.5.1 runtime drift-apply pass returns.
 
 Source of truth: `src/scripts/diff-core.ts` (the comparator), `src/scripts/diff.ts` (CLI entry), `src/scripts/diff-apply.ts` (apply entry), `src/scripts/migrate-gen.ts` (SQL generator), `src/wasm/drift-apply.ts` (runtime drift-apply), `src/wasm/migrate.ts` (runtime entry).
 
@@ -70,7 +70,7 @@ npx forge diff --schema=./src/schema.ts     # override the schema cascade
 | `--json` | Print `DriftReport` as JSON instead of the bullet-list. CI-friendly; pipe through `jq` to filter by `kind` / `direction`. |
 | `--check` | Exit 3 (not 0) when `inSync: false`. Use this in CI to fail the job on drift. |
 | `--ignore=<list>` | Comma-separated names or `/regex/flags`. Stacks on top of `FORGE_DIFF_IGNORE` env var (additive — neither overwrites the other). |
-| `--schema=<path>` | Override the [schema-resolution cascade](../README.md#pointing-the-cli-at-your-schema). `FORGE_SCHEMA_PATH` env var works the same way. |
+| `--schema=<path>` | Override the [schema-resolution cascade](./GUIDE.md#pointing-the-cli-at-your-schema). `FORGE_SCHEMA_PATH` env var works the same way. |
 
 ### Output shape (`--json`)
 
@@ -971,5 +971,5 @@ The drift-apply pass handles the additive case automatically. The destructive ca
 * **[BROWSER.md](./BROWSER.md#dbmigrate--runtime-ddl-apply--drift-detection)** — `db.$migrate()` semantics in the browser, OPFS, multi-tab safety, Safari ITP eviction.
 * **[INDEXES.md](./INDEXES.md)** — the full `IndexDef` shape that the deep-field index-drift pass compares against.
 * **[DRIVERS.md](./DRIVERS.md)** — the introspect path each adapter takes.
-* **README**: [Creating tables and migrations](../README.md#creating-tables-and-migrations) — surface tour of the CLI commands.
+* **README**: [Creating tables and migrations](./GUIDE.md#creating-tables-and-migrations) — surface tour of the CLI commands.
 * **Source**: `src/scripts/diff-core.ts` (the comparator), `src/scripts/diff.ts` + `src/scripts/diff-apply.ts` (CLI), `src/scripts/migrate-gen.ts` (SQL emit), `src/wasm/drift-apply.ts` + `src/wasm/migrate.ts` (runtime).

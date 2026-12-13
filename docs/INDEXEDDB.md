@@ -1,6 +1,6 @@
 # IndexedDB adapter (browser, zero install) — full reference
 
-Companion to the README's **[Browser (zero install) — IndexedDB](../README.md#browser-zero-install--indexeddb)** section. The README covers the one-paragraph pitch, the tradeoff vs sqlite-wasm, and a quickstart. This file is the full reference: URL schemes, what survives from the forge surface, per-feature semantics, the query planner's scoring model, migration behaviour, geo / vector / FTS / JSON-path fallback details, the transaction constraints, cascades, and the quota + Safari-eviction story.
+Companion to the README's **[Browser (zero install) — IndexedDB](./GUIDE.md#browser-zero-install--indexeddb)** section. The README covers the one-paragraph pitch, the tradeoff vs sqlite-wasm, and a quickstart. This file is the full reference: URL schemes, what survives from the forge surface, per-feature semantics, the query planner's scoring model, migration behaviour, geo / vector / FTS / JSON-path fallback details, the transaction constraints, cascades, and the quota + Safari-eviction story.
 
 For the sqlite-wasm alternative (real SQLite compiled to wasm, running in a Web Worker on OPFS), see **[docs/BROWSER.md](./BROWSER.md)**. For framework recipes, see **[docs/BROWSER-FRAMEWORKS.md](./BROWSER-FRAMEWORKS.md)**.
 
@@ -308,4 +308,4 @@ See `examples/19-indexeddb-zero-install` in this repo for a runnable StackBlitz 
 
 ---
 
-Back to the [README index](../README.md#contents), or over to the sqlite-wasm sibling at **[docs/BROWSER.md](./BROWSER.md)**.
+Back to the [README index](./GUIDE.md#contents), or over to the sqlite-wasm sibling at **[docs/BROWSER.md](./BROWSER.md)**.

@@ -70,52 +70,42 @@ const mk = (p) => fs.mkdirSync(p, { recursive: true });
 // ── 1. read the sources ───────────────────────────────────────────────
 
 const readme = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8');
+// The long tour. README.md is the short front door; docs/GUIDE.md holds the
+// chapters, and it is what gets split into the site's guide pages.
+const guideMd = fs.readFileSync(path.join(REPO, 'docs', 'GUIDE.md'), 'utf8');
+const docsIndex = fs.readFileSync(path.join(REPO, 'docs', 'README.md'), 'utf8');
 const changelog = fs.readFileSync(path.join(REPO, 'CHANGELOG.md'), 'utf8');
 const docFiles = fs
   .readdirSync(path.join(REPO, 'docs'))
-  .filter((f) => f.endsWith('.md'))
+  .filter((f) => f.endsWith('.md') && f !== 'GUIDE.md' && f !== 'README.md')
   .sort();
 
-// ── 2. the reference sidebar, parsed from the README's own tables ─────
+// ── 2. the reference sidebar, parsed from docs/README.md ────────────
 //
-// The "Deep-dive companions" section is a series of `**Group**` labels
-// followed by tables whose second column links to docs/NAME.md. That is
-// already a curated, grouped index of all 83 files — so it becomes the
-// sidebar rather than a second list to maintain.
+// docs/README.md is the grouped index GitHub shows when someone opens the
+// folder: `## Group` headings, each followed by a table whose first column
+// links to ./NAME.md. That one list is the sidebar, so the two cannot drift.
 
-function parseCompanions(md) {
-  const lines = md.split('\n');
-  const start = lines.findIndex((l) => /^###\s+Deep-dive companions/.test(l));
-  if (start === -1) throw new Error('sync: "Deep-dive companions" section not found in README');
+function parseIndex(md) {
   const groups = [];
   let current = null;
-  for (let i = start + 1; i < lines.length; i++) {
-    const l = lines[i];
-    if (/^##\s+/.test(l)) break;                       // next top-level section
-    const label = /^\*\*(.+?)\*\*\s*$/.exec(l);
-    if (label) {
-      current = { text: label[1], items: [] };
-      groups.push(current);
-      continue;
-    }
-    // | Topic … | **[docs/NAME.md](docs/NAME.md)** |
-    const row = /\|\s*(.+?)\s*\|\s*.*?\(docs\/([A-Z0-9-]+\.md)\)/i.exec(l);
-    if (row && current) {
-      const file = row[2];
-      const topic = row[1].replace(/\*\*/g, '').split('—')[0].trim();
-      if (/^topic$/i.test(topic)) continue;            // table header
-      current.items.push({ text: topic, file });
-    }
+  for (const l of md.split('\n')) {
+    const h = /^##\s+(.+?)\s*$/.exec(l);
+    if (h) { current = { text: h[1], items: [] }; groups.push(current); continue; }
+    // | [Topic](./NAME.md) | what it covers |
+    const row = /^\|\s*\[([^\]]+)\]\(\.\/([A-Z0-9-]+\.md)\)/i.exec(l);
+    if (row && current) current.items.push({ text: row[1].replace(/`/g, ''), file: row[2] });
   }
   return groups.filter((g) => g.items.length);
 }
 
-const companionGroups = parseCompanions(readme);
+const companionGroups = parseIndex(docsIndex);
 const referencedFiles = new Set(companionGroups.flatMap((g) => g.items.map((i) => i.file)));
 
 // Anything in docs/ the README never listed still gets a page and a home,
 // rather than existing on disk and nowhere in the navigation.
 const orphans = docFiles.filter((f) => !referencedFiles.has(f));
+if (orphans.length) console.warn(`sync: not in docs/README.md: ${orphans.join(', ')}`);
 if (orphans.length) {
   companionGroups.push({
     text: 'Also in docs/',
@@ -145,7 +135,7 @@ function splitReadme(md) {
   return { intro: intro.join('\n'), sections };
 }
 
-const { intro, sections } = splitReadme(readme);
+const { sections } = splitReadme(guideMd);
 const guidePages = sections
   .filter((s) => !SKIP_SECTIONS.has(slug(s.title)))
   .map((s) => ({ ...s, slug: slug(s.title) }));
@@ -278,8 +268,19 @@ function escapeProse(text) {
 
 const refRoute = (file) => `/reference/${file.replace(/\.md$/, '').toLowerCase()}`;
 
-function rewrite(md, { self } = {}) {
+function rewrite(md, { self, localAnchors = false } = {}) {
   let s = md;
+
+  // Absolute GitHub links (the README uses them so they work on npmjs.com)
+  // become site routes when they point at something the site has.
+  s = s.replace(/\]\(https:\/\/github\.com\/johnsonfash\/forge-orm\/blob\/main\/(docs\/[A-Z0-9-]+\.md(?:#[^)]*)?|CHANGELOG\.md(?:#[^)]*)?)\)/gi,
+    (_, rel) => `](${rel})`);
+  s = s.replace(/\]\(docs\/README\.md\)/g, '](/reference/)');
+  s = s.replace(/\]\((?:\.\/)?README\.md\)/g, (w) => (self && self.startsWith('/reference/') ? '](/reference/)' : w));
+
+  // docs/GUIDE.md#anchor → the guide page that now owns that heading
+  s = s.replace(/\]\((?:\.\/|docs\/)?GUIDE\.md(#([^)]*))?\)/g, (_, __, anchor) =>
+    `](${anchor ? (anchorHome.get(anchor) ?? '/guide/introduction') + '#' + anchor : '/guide/introduction'})`);
 
   // docs/NAME.md and ./NAME.md → /reference/name
   s = s.replace(/\]\((?:\.\/)?docs\/([A-Z0-9-]+)\.md(#[^)]*)?\)/gi,
@@ -297,6 +298,7 @@ function rewrite(md, { self } = {}) {
   // Bare `#anchor` links: keep them when the target is on this page,
   // otherwise point at the page that now owns it.
   s = s.replace(/\]\(#([^)]+)\)/g, (whole, anchor) => {
+    if (localAnchors) return whole;
     const home = anchorHome.get(anchor);
     if (!home) return whole;                            // unknown — leave alone
     if (self && home === self) return whole;            // same page, still a jump
@@ -311,8 +313,9 @@ function rewrite(md, { self } = {}) {
 rm(OUT_GUIDE); rm(OUT_REF);
 mk(OUT_GUIDE); mk(OUT_REF);
 
-// The intro paragraphs above the first `##` — badges, the one-line pitch.
-const introBody = rewrite(intro, { self: '/guide/introduction' })
+// The README is the introduction page: pitch, common jobs, quickstarts.
+// Its own `#anchors` stay on this page.
+const introBody = rewrite(readme, { self: '/guide/introduction', localAnchors: true })
   .replace(/^#\s+.*$/m, '')                             // the H1 is the page title
   .trim();
 fs.writeFileSync(
@@ -336,6 +339,8 @@ for (const f of docFiles) {
   );
 }
 
+fs.writeFileSync(path.join(OUT_REF, 'index.md'), rewrite(docsIndex, { self: '/reference/' }));
+
 fs.writeFileSync(path.join(SRC, 'changelog.md'), rewrite(changelog));
 
 // The examples listing, if it came across with the folder.
@@ -352,15 +357,22 @@ const sidebar = {
       text: 'Guide',
       items: [
         { text: 'Introduction', link: '/guide/introduction' },
+        { text: 'Common jobs', link: '/reference/common-jobs' },
         ...guidePages.map((p) => ({ text: p.title.replace(/`/g, ''), link: `/guide/${p.slug}` })),
       ],
     },
   ],
-  '/reference/': companionGroups.map((g) => ({
-    text: g.text,
-    collapsed: true,
-    items: g.items.map((i) => ({ text: i.text, link: refRoute(i.file) })),
-  })),
+  '/reference/': [
+    { text: 'All docs', link: '/reference/' },
+    ...companionGroups.map((g, n) => ({
+      text: g.text,
+      collapsed: n !== 0,                               // Getting started (Common jobs first) open
+      items: g.items.map((i) => ({
+        text: i.text,
+        link: i.file === 'GUIDE.md' ? '/guide/introduction' : refRoute(i.file),
+      })),
+    })),
+  ],
 };
 
 fs.writeFileSync(

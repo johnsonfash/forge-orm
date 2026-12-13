@@ -13,11 +13,14 @@ hero:
       text: Get started
       link: /guide/install-and-pick-your-driver
     - theme: alt
+      text: Common jobs
+      link: /reference/common-jobs
+    - theme: alt
       text: Introduction
       link: /guide/introduction
     - theme: alt
       text: Reference
-      link: /reference/model
+      link: /reference/
     - theme: alt
       text: GitHub
       link: https://github.com/johnsonfash/forge-orm

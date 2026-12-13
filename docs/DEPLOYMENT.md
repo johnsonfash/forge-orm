@@ -83,7 +83,7 @@ This is the property that makes the push model work: there is one source of trut
 
 * `DATABASE_URL` — per stage, secret. Never committed.
 * `FORGE_DIFF_IGNORE` — per stage, sometimes. Engine-managed tables (Atlas, Hasura, Supabase) differ per environment; bake the regex into the stage's env var so every `forge diff` job picks it up automatically. See [MIGRATIONS.md](./MIGRATIONS.md#--ignore-patterns).
-* `FORGE_SCHEMA_PATH` — only when the schema lives somewhere the [resolution cascade](../README.md#pointing-the-cli-at-your-schema) can't find it (monorepo subpackage running from the repo root).
+* `FORGE_SCHEMA_PATH` — only when the schema lives somewhere the [resolution cascade](./GUIDE.md#pointing-the-cli-at-your-schema) can't find it (monorepo subpackage running from the repo root).
 
 Everything else — pool sizes, replica URLs, observability sinks — is app-side config and lives wherever your app reads config from.
 

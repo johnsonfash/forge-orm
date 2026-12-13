@@ -1,6 +1,6 @@
 # Relations
 
-The README's [Relations](../README.md#relations) section is the surface
+The README's [Relations](./GUIDE.md#relations) section is the surface
 tour: two helpers (`rel.one`, `rel.many`), three options (`on`, `refs`,
 `onDelete`), and a worked author-post example. This document goes deeper —
 every shape forge supports, every cascade action, how includes plan, how
@@ -132,11 +132,11 @@ The convention forge follows is straightforward: name the FK column
 on the column. `f.objectId()` is the right type for a foreign key column
 on **every** dialect — it stores an `ObjectId` on Mongo and a plain text
 column on the five SQL dialects, matching the string id that
-[`f.id()`](../README.md#models-and-automatic-values-id-timestamps)
+[`f.id()`](./GUIDE.md#models-and-automatic-values-id-timestamps)
 produces.
 
 If you opt into a different primary-key strategy via
-[`f.id({ type })`](../README.md#picking-a-primary-key-strategy), match the
+[`f.id({ type })`](./GUIDE.md#picking-a-primary-key-strategy), match the
 FK column to it:
 
 ```ts
@@ -486,7 +486,7 @@ for (const block of page.blocks) {
 **Trade-offs.** Cheap reads, no joins, the children move with the
 parent. But blocks aren't independently queryable ("find all pages with
 an image block of URL X" is awkward — see
-[JSON path queries](../README.md#json-path-queries) for the workable form
+[JSON path queries](./GUIDE.md#json-path-queries) for the workable form
 on Mongo and Postgres) and you can't put a unique constraint on a
 discriminated field across all blocks.
 
@@ -1205,7 +1205,7 @@ the full membership list.
 `connectOrCreate` runs the `where` lookup first; only misses fall
 through to `create`. On SQL it's a `SELECT` + conditional `INSERT`
 ordered to avoid double-creating under concurrent writes (the atomic
-upsert path covered in [the README](../README.md#writing-data)).
+upsert path covered in [the README](./GUIDE.md#writing-data)).
 
 ---
 
@@ -1366,7 +1366,7 @@ await db.page.create({
 Reads come back fully formed; narrowing on `kind` at render time is the
 client's job. On Postgres / SQLite / DuckDB, `embedMany` stores as JSON
 and the same `path` operator from
-[JSON path queries](../README.md#json-path-queries) gives you partial
+[JSON path queries](./GUIDE.md#json-path-queries) gives you partial
 read access without unpacking the whole array.
 
 ### (e) Marketplace — one user, many orders, many items
@@ -1578,7 +1578,7 @@ const rows = await db.$queryRaw`
 `;
 ```
 
-See [the README's `.compile` section](../README.md#dropping-to-raw-queries-with-compile)
+See [the README's `.compile` section](./GUIDE.md#dropping-to-raw-queries-with-compile)
 for the full surface — every read and write verb has a `.compile`
 counterpart, the IR builder runs but the executor is bypassed, and the
 returned `{ sql, params }` is portable across the connection's dialect.

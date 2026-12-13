@@ -4,7 +4,7 @@ forge-orm's Mongo adapter maps the same IR (models, fields, indexes, relations) 
 
 If you have not read the surface tour, start with
 [`DRIVERS`](./DRIVERS.md#mongodriver) for the driver port shape and the
-[Reading data](../README.md#reading-data) chapter for the call vocabulary
+[Reading data](./GUIDE.md#reading-data) chapter for the call vocabulary
 shared with every other adapter.
 
 ## Contents

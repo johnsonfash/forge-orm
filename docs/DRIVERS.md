@@ -47,7 +47,7 @@ custom shim against RDS Data API. Only the bottom 50 lines change.
 Each driver is a small interface (4–6 methods); you implement the
 surface the executor talks to and you are done.
 
-For the high-level intro see [Pluggable drivers](../README.md#pluggable-drivers).
+For the high-level intro see [Pluggable drivers](./GUIDE.md#pluggable-drivers).
 For browser-specific concerns see [BROWSER](./BROWSER.md). For mobile
 targets see [MOBILE](./MOBILE.md).
 
@@ -1006,7 +1006,7 @@ export function loggingPgDriver(base: PostgresDriver, label = 'pg'): PostgresDri
 
 Identical pattern for every kind: wrap the queryable, preserve the
 tag, delegate `transaction`/`close`/`stream`. For most cases forge's
-[`ForgeEmitter`](../README.md#errors) is the better lever — decorator
+[`ForgeEmitter`](./GUIDE.md#errors) is the better lever — decorator
 drivers are for things the emitter doesn't see (`$queryRaw` mid-tx)
 or a no-config "log everything" knob.
 

@@ -2,7 +2,7 @@
 
 `forge doctor` (CLI) and `db.$doctor()` / `browserDoctor()` (runtime) are live capability probes. They connect to the actual database and report what features are present, what's missing, and what to do about each gap.
 
-Companion to the README's **[Doctor](../README.md#forge-doctor--live-capability-probe)** note and the [MIGRATIONS](./MIGRATIONS.md#forge-doctor) deep-dive's `forge doctor` section. That section is the one-paragraph tour; this file is the full reference: every probe per dialect, the `DoctorReport` shape, fix recipes for each failure mode, and how to wire doctor into CI and production readiness probes.
+Companion to the README's **[Doctor](./GUIDE.md#forge-doctor--live-capability-probe)** note and the [MIGRATIONS](./MIGRATIONS.md#forge-doctor) deep-dive's `forge doctor` section. That section is the one-paragraph tour; this file is the full reference: every probe per dialect, the `DoctorReport` shape, fix recipes for each failure mode, and how to wire doctor into CI and production readiness probes.
 
 The browser-side equivalent — `browserDoctor()` for the wasm adapter — is the same idea adapted for a Web Worker and OPFS instead of a Postgres pool. The runtime `$doctor()` dispatches to the right implementation based on the active adapter.
 
@@ -30,7 +30,7 @@ Doctor is a four-pass probe. Each pass is independent and survives the failures 
 
 1. **Driver inventory** — for every supported adapter (`mongo`, `postgres`, `mysql`, `sqlite`, `duckdb`, `mssql`), checks whether the npm peer driver is installed and reports its version. Read off `package.json` via the `isDriverInstalled()` helper in `src/adapters/missing-driver.ts`.
 2. **`DATABASE_URL` shape check** — redacts the password, detects which adapter the URL prefix implies (`postgres:` / `mysql:` / `sqlite:` / `duckdb:` / `mssql:` / `mongodb:`), and confirms the matching driver is present. If the prefix is unknown, prints the workaround: pass `type` explicitly to `createDb({ type, url })`.
-3. **Schema lint** — if a schema is reachable via the [resolution cascade](../README.md#pointing-the-cli-at-your-schema), walks every model's indexes and flags impossible combinations: Mongo-only fields on a SQL adapter, SQL-only fields on Mongo, method mismatches like `method: 'spatial'` on Postgres, `parser` set on a non-FULLTEXT index, unnamed indexes that'll diff harder.
+3. **Schema lint** — if a schema is reachable via the [resolution cascade](./GUIDE.md#pointing-the-cli-at-your-schema), walks every model's indexes and flags impossible combinations: Mongo-only fields on a SQL adapter, SQL-only fields on Mongo, method mismatches like `method: 'spatial'` on Postgres, `parser` set on a non-FULLTEXT index, unnamed indexes that'll diff harder.
 4. **Live capability probe** — connects to the database (best-effort; failures are reported, not raised) and runs the dialect-specific probes documented in [the per-dialect table](#per-dialect-probe-table) — extension presence on Postgres, version compatibility on MySQL, `mod_spatialite` loadability on SQLite, the spatial extension on DuckDB, GEOGRAPHY built-in confirmation on MSSQL, replica-set status on Mongo.
 
 The probe does **not** write. It runs `SELECT`, `SHOW`, catalog reads, and (on SQLite) extension-load attempts. A read-only `DATABASE_URL` is sufficient for every probe — wire that for production doctor runs.
@@ -477,7 +477,7 @@ function StoragePanel({ report }: { report: BrowserDoctorReport }) {
 
 ## Schema lint pass
 
-The lint pass runs against the active schema (resolved via the [cascade](../README.md#pointing-the-cli-at-your-schema)). It only checks indexes — that's where the dialect mismatches show up most often.
+The lint pass runs against the active schema (resolved via the [cascade](./GUIDE.md#pointing-the-cli-at-your-schema)). It only checks indexes — that's where the dialect mismatches show up most often.
 
 | Finding | Severity | Detection |
 |---|---|---|
@@ -782,9 +782,9 @@ Pair this with the React Query `db-health` query in [the runtime example](#runti
 * **[VECTOR.md](./VECTOR.md)** — `f.vector()` and per-dialect drivers. If doctor reports `sqliteVec: false`, this is where the fallback path is documented.
 * **[FTS.md](./FTS.md)** — `.searchable()` per-dialect. If doctor reports `fts5: false` or warns about a missing FULLTEXT setup, this explains what the fallback does.
 * **[DRIVERS.md](./DRIVERS.md)** — adapter / driver matrix. Cross-check what `report.driverPackage` means and which custom drivers can be injected via `createDb({ driver })`.
-* **README's [Doctor](../README.md#forge-doctor--live-capability-probe) note** — one-paragraph entry point. This file is the deep reference.
+* **README's [Doctor](./GUIDE.md#forge-doctor--live-capability-probe) note** — one-paragraph entry point. This file is the deep reference.
 
-Back to the [README index](../README.md#contents).
+Back to the [README index](./GUIDE.md#contents).
 
 ## Lint changes in 2.8.0
 

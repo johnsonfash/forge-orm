@@ -1,6 +1,6 @@
 # Vector similarity search, embeddings, RAG
 
-The README's **[Vector similarity search](../README.md#vector-similarity-search)**
+The README's **[Vector similarity search](./GUIDE.md#vector-similarity-search)**
 chapter covers the API surface: `f.vector(N, { metric })`, the `near` filter,
 the `nearTo` orderBy, the per-dialect column types and operators, the
 dimension-check at IR build time. Read it first.
@@ -50,7 +50,7 @@ Decision shortcuts:
 - **You already run Postgres.** Stop reading the table. pgvector with HNSW
   is the default. Supabase, Neon, RDS, Crunchy, Aiven all ship it.
 - **App-local search (offline, edge, browser).** sqlite-vec via forge's
-  wasm adapter ([Browser (sqlite-wasm + OPFS)](../README.md#browser-sqlite-wasm--opfs)).
+  wasm adapter ([Browser (sqlite-wasm + OPFS)](./GUIDE.md#browser-sqlite-wasm--opfs)).
   Holds up to a few hundred thousand vectors per tab. Beyond that, route to
   a server.
 - **Operational data is already in Mongo.** Atlas Vector Search keeps the
@@ -257,7 +257,7 @@ search and adds `1 / (k + rank)`, then re-sorts. `k = 60` is the canonical
 constant from the original Cormack paper; it's robust across corpora.
 
 Postgres version. `f.text().searchable()` already gives a tsvector column
-and a GIN index — see [Full-text search](../README.md#full-text-search).
+and a GIN index — see [Full-text search](./GUIDE.md#full-text-search).
 
 ```ts
 async function hybrid(query: string, limit = 20) {

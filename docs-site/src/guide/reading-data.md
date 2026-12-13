@@ -70,7 +70,7 @@ All operators, with the field kinds they apply to.
 | `contains`      | strings                                 | substring match (`LIKE %x%`)                                            |
 | `startsWith`    | strings                                 | prefix match (`LIKE x%`)                                                |
 | `endsWith`      | strings                                 | suffix match (`LIKE %x`)                                                |
-| `mode: 'insensitive'` | strings                           | case-insensitive variant of the text operators. Works on every dialect since 2.18 — before that the shared compiler emitted Postgres's `ILIKE` everywhere, so it was a syntax error on MySQL, SQLite and MSSQL |
+| `mode: 'insensitive'` | strings                           | ignore case on `contains` / `startsWith` / `endsWith` / `equals` / `not` / `in`, on a plain field or inside a json path, on every dialect (equals / not / in and the Mongo path forms since 2.29.1; the text operators since 2.18, when the shared compiler stopped emitting Postgres's `ILIKE` everywhere) |
 | `has`           | `stringArray` / `intArray` / `embedMany` | the list contains the given value. `has` / `hasEvery` / `hasSome` / `isEmpty` work on every dialect since 2.18 — before that they emitted Postgres array operators, so a list column was writable and readable but not *filterable* on MySQL, SQLite or MSSQL |
 | `hasEvery`      | array fields                             | the list contains all of the given values                               |
 | `hasSome`       | array fields                             | the list contains at least one of the given values                      |
@@ -131,14 +131,16 @@ const full = await db.user.findFirst({
   include: { posts: { include: { comments: true } } },
 });
 
-// you can filter and limit an included relation. `take` is PER PARENT
-// (fixed in 2.18 — it used to cap the whole batch), which costs one query
-// per parent; without inner paging the include stays a single batched query.
+// you can filter and limit an included relation. `take` is PER PARENT, and
+// each include level is still one query however many parents it has (since
+// 2.25 a paged level uses ROW_NUMBER() / $setWindowFields instead of a query
+// per parent).
 await db.user.findFirst({
   include: { posts: { where: { status: 'PUBLISHED' }, orderBy: { created_at: 'desc' }, take: 5 } },
 });
 
-// _count returns relation cardinalities
+// _count returns relation cardinalities (a correlated subquery in the same
+// SELECT on SQL, so no extra round trip)
 await db.user.findMany({ include: { _count: { select: { posts: true, comments: true } } } });
 // → user.{_count: { posts: 5, comments: 12 }}
 ```

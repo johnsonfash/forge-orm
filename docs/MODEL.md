@@ -1,6 +1,6 @@
 # Defining models
 
-The deep-dive on `model()` + `f.*`. The [`Defining a schema`](../README.md#defining-a-schema)
+The deep-dive on `model()` + `f.*`. The [`Defining a schema`](./GUIDE.md#defining-a-schema)
 chapter in the README is the surface — the field-type table, the modifier
 table, the id-strategy summary. This file goes one level down: every field
 kind with its dialect quirks, every modifier, the default-kind matrix, the

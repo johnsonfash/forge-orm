@@ -47,7 +47,7 @@ has no `.softDeleteAt()` column — use `delete` for a hard delete in that case.
 > soft-deleted* on models with a `.softDeleteAt()` column. **v2 makes `delete()`
 > always hard.** Search your codebase for `delete(` / `deleteMany(` calls on
 > soft-delete models and switch the ones that expected recoverable behavior to
-> `softDelete()` / `softDeleteMany()`. See the [CHANGELOG](/reference/changelog) for
+> `softDelete()` / `softDeleteMany()`. See the [CHANGELOG](/changelog) for
 > the full migration note. This is a runtime semantic change — it will not show
 > up as a type error.
 

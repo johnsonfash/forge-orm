@@ -2,7 +2,7 @@
 
 To see the SQL a particular call produces without running it, use `db.$explain((q) => q.Model.findMany({ … }))` — see **[EXPLAIN.md](./EXPLAIN.md)**.
 
-The README chapter [Reading data](../README.md#reading-data) covers the
+The README chapter [Reading data](./GUIDE.md#reading-data) covers the
 surface — `findMany`, `findFirst`, `findUnique`, the operator table,
 `select` vs `include`, sort, and pagination. This doc is the companion
 that goes one layer down: every operator's per-dialect emit, every
@@ -282,7 +282,7 @@ which routes through the JSON-path compiler.
 
 ### `search`
 
-Full-text. See [Full-text search](../README.md#full-text-search) for
+Full-text. See [Full-text search](./GUIDE.md#full-text-search) for
 how to declare it (`f.text().searchable()`).
 
 | Dialect | Emit |
@@ -456,7 +456,7 @@ await db.promo.update({
 
 The `update` here is a single round-trip on every dialect. The
 guarded counter pattern is documented in the README under
-[Atomic number ops](../README.md#atomic-number-ops).
+[Atomic number ops](./GUIDE.md#atomic-number-ops).
 
 ---
 

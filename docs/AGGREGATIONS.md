@@ -5,7 +5,7 @@ aggregation surface, what forge emits per dialect (GROUP BY for SQL,
 `$group` pipeline for Mongo), nullable handling, decimal precision, and
 the patterns for dashboard-shaped queries.
 
-The README chapter [Grouping and aggregates](../README.md#grouping-and-aggregates)
+The README chapter [Grouping and aggregates](./GUIDE.md#grouping-and-aggregates)
 covers the call shape — `groupBy({ by, where, _count, _sum, _avg, _min, _max, having, orderBy })`.
 This doc is the companion that goes one layer down: every aggregate's
 per-dialect emit, the way `_count` differs from `count`, how `having`

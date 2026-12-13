@@ -2,7 +2,7 @@
 
 Receiving updates when data changes — the primitive realtime UIs are built on. forge-orm composes with each dialect's native change feed: Mongo change streams, Postgres LISTEN/NOTIFY and logical replication, MySQL binlog, SQLite update hooks. This page covers each plus the WebSocket / SSE bridge that fans changes out to clients.
 
-If you have not read the README chapter [Watching queries](../README.md#watching-queries) yet, start there — it covers `db.$on('query', …)`, which is forge's only first-class subscriber surface. Everything below is a layer above that, wiring a dialect-native change feed into forge-shaped code.
+If you have not read the README chapter [Watching queries](./GUIDE.md#watching-queries) yet, start there — it covers `db.$on('query', …)`, which is forge's only first-class subscriber surface. Everything below is a layer above that, wiring a dialect-native change feed into forge-shaped code.
 
 ## Contents
 
@@ -812,7 +812,7 @@ bc.onmessage = (evt) => {
 
 ## See also
 
-* [README §Watching queries](../README.md#watching-queries) — the `db.$on('query', cb)` event bus, which every section above composes with.
+* [README §Watching queries](./GUIDE.md#watching-queries) — the `db.$on('query', cb)` event bus, which every section above composes with.
 * [EVENTS](./EVENTS.md) — the full `QueryEvent` shape, subscription pattern, sampling, and worked sinks (pino, OTel, Sentry, Prometheus).
 * [MONGO §Change streams](./MONGO.md#change-streams) — the full reference for `watch()`, `fullDocument: 'updateLookup'`, resume tokens, and replica-set requirements.
 * [POSTGRES §LISTEN / NOTIFY](./POSTGRES.md#listen--notify) — payload limits, the dedicated-connection rule, PgBouncer gotcha.

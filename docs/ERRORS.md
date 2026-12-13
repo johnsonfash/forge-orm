@@ -2,7 +2,7 @@
 
 The error taxonomy forge-orm throws, per-dialect error-code mapping, retry classes, catch idioms, and patterns for wiring errors into Sentry / Bugsnag / your HTTP layer.
 
-The [Errors](../README.md#errors) section in the README is the two-paragraph
+The [Errors](./GUIDE.md#errors) section in the README is the two-paragraph
 summary: every dialect's constraint and connection failures come back as a
 `DbKnownError` with a stable `code`, so application code can branch on the
 cause without caring which database is on the other end. This doc is the full
