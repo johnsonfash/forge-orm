@@ -23,6 +23,13 @@ the same type are unchanged and still use the index. The `$lookup` form of a
 relation filter (used above 10,000 keys) had the same blind spot and is fixed
 too. Tests: `mongo-text-link-joins.spec.ts`.
 
+**Fixed: two SQL Server upserts racing for one new key.** The `MERGE` had no
+lock hint, so both could see "not matched" and the second failed on the
+unique index (or, without one, inserted a duplicate). It is now
+`MERGE … WITH (HOLDLOCK)`, which makes the match-then-insert atomic, and
+`withCreated` reads `$action` from the same statement instead of reading the
+row first. Tests: `mssql-upsert-created.spec.ts`.
+
 **Fixed: `push` / `addToSet` of a list.** The types always allowed
 `tags: { push: ['a', 'b'] }`. MongoDB stored the list as one nested element,
 and Postgres and DuckDB threw. A list now means its items, as in Prisma.

@@ -23,7 +23,7 @@ export interface RowLockSpec {
 
 /** Column a `partitionBy` select adds for the per-parent row number; the loader strips it. */
 export const PARTITION_ROW_ALIAS = '__forge_rn';
-/** Column an upsert with `reportCreated` returns on Postgres: true when the row was inserted. */
+/** Column an upsert with `reportCreated` returns on Postgres (xmax = 0) and SQL Server (MERGE $action): true / 1 when the row was inserted. */
 export const CREATED_FLAG = '__forge_created';
 
 /** SQL alias prefix of a `_count` relation subquery column; the executor folds it into `_count`. */

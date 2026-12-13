@@ -30,7 +30,7 @@ describe('2.5 — MSSQL MERGE upsert', () => {
       upsertCreate: { sku: 'A1', name: 'Widget', qty: 0 },
       many: false,
     }, Item);
-    expect(artifact.sql).toMatch(/MERGE INTO \[items\] AS tgt/);
+    expect(artifact.sql).toMatch(/MERGE INTO \[items\] WITH \(HOLDLOCK\) AS tgt/);
     expect(artifact.sql).toMatch(/USING \(VALUES \(/);
     expect(artifact.sql).toMatch(/AS src \(\[sku\], \[name\], \[qty\]\)/);
     expect(artifact.sql).toMatch(/ON tgt\.\[sku\] = src\.\[sku\]/);

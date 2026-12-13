@@ -1109,9 +1109,10 @@ export class CollectionWrapper<
 
     // Elsewhere than Mongo: an update holding a list edit the database cannot
     // run in SQL, or a `created` answer the statement cannot give (Postgres
-    // can — xmax — so it stays one statement), reads the row first inside
-    // one transaction.
-    if (this.adapter.kind !== 'mongo' && (this._listEditKeys(frag).size > 0 || (withCreated && this.adapter.kind !== 'postgres'))) {
+    // can — xmax — and SQL Server can — MERGE's $action — so those stay one
+    // statement), reads the row first inside one transaction.
+    const createdInOne = this.adapter.kind === 'postgres' || this.adapter.kind === 'mssql';
+    if (this.adapter.kind !== 'mongo' && (this._listEditKeys(frag).size > 0 || (withCreated && !createdInOne))) {
       return this._upsertViaRead(args, frag, out, pass);
     }
 
@@ -1160,7 +1161,8 @@ export class CollectionWrapper<
     const { doc, created } = await this.adapter.executeUpdate(node, this.model, { session: this.session });
     let inserted = created;
     if (doc && CREATED_FLAG in doc) {
-      inserted = doc[CREATED_FLAG] === true || doc[CREATED_FLAG] === 't';
+      const f = doc[CREATED_FLAG];
+      inserted = f === true || f === 't' || f === 1;
       delete doc[CREATED_FLAG];
     }
     const row = (args as any).select === false ? null : await this._returnOne(doc, args as any);

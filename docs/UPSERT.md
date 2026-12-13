@@ -284,7 +284,7 @@ addition (DuckDB 0.10+); forge requires 0.10.0 or later, see
 ### MSSQL
 
 ```sql
-MERGE INTO [users] AS tgt
+MERGE INTO [users] WITH (HOLDLOCK) AS tgt
 USING (VALUES (@p1, @p2, @p3, @p4, @p5, @p6)) AS src ([id], [email], [name], [plan], [created_at], [updated_at])
 ON tgt.[email] = src.[email]
 WHEN MATCHED THEN UPDATE SET
@@ -437,9 +437,10 @@ It works on every database, combined with `update: {}` or a real update:
   result metadata (`includeResultMetadata`).
 * **Postgres**: the same single statement; `RETURNING (xmax = 0)` tells an
   insert from an update.
+* **SQL Server**: the same single `MERGE … WITH (HOLDLOCK)`; `$action` in the
+  `OUTPUT` clause tells an insert from an update.
 * **Everything else**: forge reads the row by its key inside one
-  transaction (with `FOR UPDATE` on MySQL and SQL Server), then inserts or
-  updates.
+  transaction (with `FOR UPDATE` on MySQL), then inserts or updates.
 
 This replaces the old workarounds: comparing `createdAt` to `updatedAt`, or
 a `findUnique` before the upsert, which races.

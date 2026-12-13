@@ -12,7 +12,7 @@
 //                             ON tgt.<unique> = src.<unique>
 //                             WHEN MATCHED THEN UPDATE SET …
 //                             WHEN NOT MATCHED THEN INSERT (...) VALUES (...)
-//                             OUTPUT inserted.*;
+//                             OUTPUT inserted.*;   (MERGE … WITH (HOLDLOCK))
 //                          The conflict target is derived from the wrapper's
 //                          `where` tree (its eq leaves are the unique key).
 //                          MERGE requires a trailing semicolon — `mssql` is
@@ -41,6 +41,7 @@ import {
   compileUpdate as pgCompileUpdate,
 } from '../postgres/compile-from-ir';
 import { isBytesInput } from '../../bytes';
+import { CREATED_FLAG } from '../../ir/types';
 
 // Every identifier goes through the dialect's quoteIdent, which REFUSES a name
 // containing `]` or a NUL byte. Interpolating `[${k}]` by hand — as this file
@@ -312,13 +313,19 @@ function compileMergeUpsert(node: UpdateNode, m: ModelDef<any>): SQLArtifact {
   // INSERT branch values come from src.<col> after USING (VALUES ...) AS src(<cols>).
   const srcInsertValues = insertCols.map((c) => `src.${q(c)}`).join(', ');
 
+  // HOLDLOCK: without it two MERGEs racing for one absent key both see "not
+  // matched" and the second fails on the unique index (or, with no index,
+  // inserts a duplicate). The range lock makes the match-then-insert atomic,
+  // which is what an upsert promises. `$action` says which branch ran, so
+  // `withCreated` needs no read before the write.
+  const created = node.reportCreated ? `, CASE WHEN $action = 'INSERT' THEN 1 ELSE 0 END AS ${q(CREATED_FLAG)}` : '';
   const sql =
-    `MERGE INTO ${table} AS tgt ` +
+    `MERGE INTO ${table} WITH (HOLDLOCK) AS tgt ` +
     `USING (VALUES (${finalVals})) AS src (${finalCols}) ` +
     `ON ${onClause} ` +
     `WHEN MATCHED THEN UPDATE SET ${updateParts.join(', ')} ` +
     `WHEN NOT MATCHED THEN INSERT (${finalCols}) VALUES (${srcInsertValues}) ` +
-    `OUTPUT INSERTED.*;`;
+    `OUTPUT INSERTED.*${created};`;
 
   return { kind: 'sql', dialect: 'mssql', sql, params };
 }
