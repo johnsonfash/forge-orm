@@ -21,6 +21,22 @@ import { multiPolygonBbox } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
 import { hasFallbackGeo } from '../shared/haversine';
 
+// `a = b` between a parent and a child column. A text link to a uuid key
+// (`recipeId: f.string()` → `id: f.id({ type: 'uuid' })`) is a common schema,
+// and Postgres and DuckDB refuse `text = uuid` outright — every include,
+// `_count` and relation filter on such a link failed. The uuid side is cast
+// to text: the text side is usually the child's indexed link column, and an
+// index on the column itself still serves the join. Same-typed sides, and
+// dialects without a uuid type, compare raw.
+function joinEq(d: Dialect, lhs: string, lf: FieldDef | undefined, rhs: string, rf: FieldDef | undefined): string {
+  if (d.name !== 'postgres' && d.name !== 'duckdb') return `${lhs} = ${rhs}`;
+  const isUuid = (f: FieldDef | undefined) => f != null && d.columnType(f).toLowerCase() === 'uuid';
+  const lu = isUuid(lf), ru = isUuid(rf);
+  if (lu === ru) return `${lhs} = ${rhs}`;
+  const asText = (e: string) => (d.name === 'postgres' ? `${e}::text` : `CAST(${e} AS VARCHAR)`);
+  return lu ? `${asText(lhs)} = ${rhs}` : `${lhs} = ${asText(rhs)}`;
+}
+
 // Hard rules:
 //   • Never interpolate values into the SQL string — always via params.
 //   • Quote every identifier so case + reserved words don't bite.
@@ -452,7 +468,9 @@ function compileRelationFilter(
   const sd = tree.withDeleted ? undefined : softDeleteField(targetModel);
   const scopeClause = sd ? ` AND ${aliasQ}.${ctx.d.quoteIdent(sd)} IS NULL` : '';
   const joinCondition =
-    `${aliasQ}.${ctx.d.quoteIdent(targetCol)} = ${ctx.table}.${ctx.d.quoteIdent(parentCol)}` +
+    joinEq(ctx.d,
+      `${aliasQ}.${ctx.d.quoteIdent(targetCol)}`, targetModel.fields[targetCol],
+      `${ctx.table}.${ctx.d.quoteIdent(parentCol)}`, ctx.model.fields[parentCol]) +
     scopeClause;
 
   const inner = tree.nested
@@ -521,7 +539,9 @@ function relationCountExprs(ctx: CompileCtx, counts: string[] | undefined): Arra
     const alias = ctx.d.quoteIdent(`c${ctx.aliasCount.n}`);
     const sd = softDeleteField(target);
     const where =
-      `${alias}.${ctx.d.quoteIdent(rel.on)} = ${ctx.table}.${ctx.d.quoteIdent(rel.refs)}` +
+      joinEq(ctx.d,
+        `${alias}.${ctx.d.quoteIdent(rel.on)}`, target.fields[rel.on],
+        `${ctx.table}.${ctx.d.quoteIdent(rel.refs)}`, ctx.model.fields[rel.refs]) +
       (sd ? ` AND ${alias}.${ctx.d.quoteIdent(sd)} IS NULL` : '');
     out.push([COUNT_ALIAS_PREFIX + relName, `(SELECT COUNT(*) FROM ${ctx.d.quoteIdent(target.collection)} ${alias} WHERE ${where})`]);
   }
@@ -592,8 +612,8 @@ function compileMysqlJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
 
   const owning = rel.kind === 'one' && ctx.model.fields[rel.on] != null;
   const join = owning
-    ? `${alias}.${d.quoteIdent(rel.refs)} = ${ctx.table}.${d.quoteIdent(rel.on)}`
-    : `${alias}.${d.quoteIdent(rel.on)} = ${ctx.table}.${d.quoteIdent(rel.refs)}`;
+    ? joinEq(d, `${alias}.${d.quoteIdent(rel.refs)}`, target.fields[rel.refs], `${ctx.table}.${d.quoteIdent(rel.on)}`, ctx.model.fields[rel.on])
+    : joinEq(d, `${alias}.${d.quoteIdent(rel.on)}`, target.fields[rel.on], `${ctx.table}.${d.quoteIdent(rel.refs)}`, ctx.model.fields[rel.refs]);
   const w = compileWhere(sub, n.where);
   const where = `WHERE ${join}${w ? ` AND ${w}` : ''}`;
   const from = `FROM ${d.quoteIdent(target.collection)} ${alias}`;
@@ -806,8 +826,8 @@ function compileJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
 
   const owning = rel.kind === 'one' && ctx.model.fields[rel.on] != null;
   const join = owning
-    ? `${alias}.${d.quoteIdent(rel.refs)} = ${ctx.table}.${d.quoteIdent(rel.on)}`
-    : `${alias}.${d.quoteIdent(rel.on)} = ${ctx.table}.${d.quoteIdent(rel.refs)}`;
+    ? joinEq(d, `${alias}.${d.quoteIdent(rel.refs)}`, target.fields[rel.refs], `${ctx.table}.${d.quoteIdent(rel.on)}`, ctx.model.fields[rel.on])
+    : joinEq(d, `${alias}.${d.quoteIdent(rel.on)}`, target.fields[rel.on], `${ctx.table}.${d.quoteIdent(rel.refs)}`, ctx.model.fields[rel.refs]);
   const w = compileWhere(sub, n.where);
   const where = `WHERE ${join}${w ? ` AND ${w}` : ''}`;
   const order = compileOrder(d, alias, n.orderBy, target);

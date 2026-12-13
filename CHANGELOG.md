@@ -30,6 +30,16 @@ unique index (or, without one, inserted a duplicate). It is now
 `withCreated` reads `$action` from the same statement instead of reading the
 row first. Tests: `mssql-upsert-created.spec.ts`.
 
+**Fixed: a text link to a uuid key on Postgres and DuckDB.** With
+`recipeId: f.string()` pointing at `id: f.id({ type: 'uuid' })`, every
+`include`, `_count` and relation filter on the link threw
+`operator does not exist: text = uuid` (since 2.29.0 compiled includes into
+one statement). Joins now cast the uuid side to text when the two sides
+differ. DuckDB also returned a uuid column as a `DuckDBUUIDValue` object
+rather than text, so an id from `create` could not be used in a later
+`where`; it is text now. The examples CI job (10-recipe-bom) is green again.
+Tests: `sql-uuid-text-link.spec.ts`.
+
 **Fixed: `push` / `addToSet` of a list.** The types always allowed
 `tags: { push: ['a', 'b'] }`. MongoDB stored the list as one nested element,
 and Postgres and DuckDB threw. A list now means its items, as in Prisma.

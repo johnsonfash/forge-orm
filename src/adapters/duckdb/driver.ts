@@ -143,6 +143,12 @@ function unwrapBlobs(row: Record<string, unknown>): Record<string, unknown> {
       // DuckDBListValue `{ items }`, not an array.
       copy ??= { ...row };
       copy[k] = listItems(v);
+    } else if (isUuidValue(v)) {
+      // A UUID column reads back as a DuckDBUUIDValue (a hugeint wrapper),
+      // not the text every other dialect returns, so `create` handed back
+      // an id that no later `where: { id }` could use.
+      copy ??= { ...row };
+      copy[k] = String(v);
     }
   }
   return copy ?? row;
@@ -154,8 +160,12 @@ function isListValue(v: unknown): v is { items: unknown[] } {
     && Array.isArray((v as { items?: unknown }).items);
 }
 
+function isUuidValue(v: unknown): boolean {
+  return v !== null && typeof v === 'object' && (v as object).constructor?.name === 'DuckDBUUIDValue';
+}
+
 function listItems(v: { items: unknown[] }): unknown[] {
-  return v.items.map((x) => (isListValue(x) ? listItems(x) : x));
+  return v.items.map((x) => (isListValue(x) ? listItems(x) : isUuidValue(x) ? String(x) : x));
 }
 
 export function duckdbDriver(connection: any, opts: { instance?: any } = {}): DuckdbDriver {
