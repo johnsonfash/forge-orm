@@ -4,6 +4,88 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## 2.31.0 — delete rules on text links, list updates and job claims, on every database
+
+From a review by a consuming app (Elevation) that had fallen back to raw
+MongoDB calls for jobs and notification inboxes. Each of these now has a forge
+form that behaves the same on MongoDB, PostgreSQL, MySQL, SQLite, DuckDB, SQL
+Server and IndexedDB.
+
+**Fixed: onDelete did nothing on MongoDB when the link was stored as text.**
+A `personId: f.string()` pointing at an ObjectId `id` is common, and
+`include` always worked on it. Outside a transaction, though, a delete first
+asks the database which child relations hold rows, and that `$lookup`
+compared the text with the ObjectId raw: never equal, so it reported "no
+children" and skipped every rule. Cascade left the children, SetNull left the
+link, and Restrict let the parent go. Joins now compare in the stored type of
+the column they look up (`$toString` / `$convert`); joins between columns of
+the same type are unchanged and still use the index. The `$lookup` form of a
+relation filter (used above 10,000 keys) had the same blind spot and is fixed
+too. Tests: `mongo-text-link-joins.spec.ts`.
+
+**Fixed: `push` / `addToSet` of a list.** The types always allowed
+`tags: { push: ['a', 'b'] }`. MongoDB stored the list as one nested element,
+and Postgres and DuckDB threw. A list now means its items, as in Prisma.
+`addToSet` also skips repeats inside the added list.
+
+**New: `push: { each, slice }`.** Appends several items and keeps only the
+first (`slice: n`) or last (`slice: -n`) n — "add to everyone's inbox, keep
+the latest 30" is one `updateMany`. Works on `f.stringArray()`,
+`f.intArray()`, `f.json<T[]>()` and `f.embedMany()`.
+
+**New: `updateWhere`.** Patches the list items that match:
+`inbox: { updateWhere: { where: { id: { in: ids } }, data: { read: true } } }`.
+Item filters: a value, or equals / not / in / notIn / lt / lte / gt / gte /
+contains / startsWith / endsWith, plus AND / OR / NOT. Item data: values, or
+`{ increment: n }`. On MongoDB this is one update with `arrayFilters`.
+
+**New: `updateFirst({ orderBy })`.** Writes the first matching row in that
+order, so claiming the oldest due job is one call. MongoDB: one
+`findOneAndUpdate` with `sort`. SQL: the row is read `FOR UPDATE SKIP LOCKED`
+and written in one transaction, so concurrent workers never claim the same
+row (tested with 10 workers × 30 jobs on each database).
+
+**New: `upsert({ withCreated: true })`** resolves to `{ row, created }`.
+MongoDB reads it from the update result and Postgres from `xmax` in the same
+statement. Elsewhere the row is read first in the same transaction, and the
+read retries on a MySQL deadlock.
+
+**New: a warning for unknown `where` keys.** Without `strict: true`, a key
+that is not a field matches nothing, and MongoDB and IndexedDB say nothing.
+Forge now prints a warning once per mistake outside production.
+`createDb({ strict: true })` still throws. `findManyStream` now runs the
+check too.
+
+**How the portable versions run.** Wherever SQL cannot express a list op on a
+JSON column (the slice, `updateWhere`, addToSet / pull on JSON lists),
+forge reads the rows inside one transaction and writes the new list back by
+key. It locks the rows where the database has row locks (Postgres, MySQL, SQL
+Server); SQLite and DuckDB are single-writer. The new list is computed with
+the same item rules MongoDB uses (`src/ir/list-items.ts`).
+
+**Also fixed on the way:**
+- MySQL `update` / `updateFirst` returned null (or not-found) when the data
+  changed a column the filter read, e.g. `where: { claimedBy: null }`,
+  `data: { claimedBy: me }`. The write happened, but the read-back used the
+  old filter. Those updates now go by key.
+- IndexedDB updates read their rows in one transaction and wrote them in
+  another, so two concurrent claims could take the same row. The filter is
+  now re-checked inside the write transaction.
+- DuckDB could not write `f.stringArray()`, `f.intArray()` or any list in
+  `f.json()` ("Cannot create values of type ANY"), and read LIST columns
+  back as `{ items }`.
+
+**Removed:** the unused MongoDB and IndexedDB cascade walkers
+(`adapters/*/cascade.ts`) and `Adapter.applyCascadesForDelete`. All onDelete
+work has run through `builder/cascade.ts` for a long time.
+
+**Tests:** run jest with `NODE_OPTIONS=--experimental-vm-modules`
+(`npm run forge:test` sets it). Under jest, MongoDB driver 7 builds its
+handshake with a dynamic `import()`. Without the flag the server rejects the
+handshake, so every live MongoDB spec skipped silently. The helper now fails
+loudly instead. Full suite: 106 suites, 1474 tests, with live MongoDB (replica
+set), Postgres 18 and MySQL 9.7.
+
 ## 2.30.2 — IndexedDB writes resolve when they COMMIT
 
 `create`, `createMany`, `update`, `updateMany`, `upsert`, `delete`,

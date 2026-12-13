@@ -1,6 +1,6 @@
 {
   "name": "forge-orm",
-  "version": "2.30.2",
+  "version": "2.31.0",
   "description": "TypeScript ORM with a Prisma-shaped API for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, PGlite and the browser (sqlite-wasm, IndexedDB). One codebase, no codegen, no query engine; typed upserts, locking, geo, vector, JSON path and full-text search.",
   "license": "MIT",
   "author": "johnsonfash",
@@ -132,7 +132,7 @@
     "forge:diff": "ts-node src/scripts/diff.ts",
     "forge:diff:apply": "ts-node src/scripts/diff-apply.ts",
     "forge:rollback": "ts-node src/scripts/rollback.ts",
-    "forge:test": "NODE_OPTIONS=--experimental-vm-modules jest",
+    "forge:test": "NODE_OPTIONS=\"--experimental-vm-modules --disable-warning=ExperimentalWarning\" jest",
     "forge:integration:pg": "ts-node --transpile-only --project tsconfig.json integration-pg.ts && npm run forge:regression:pg && npm run forge:features:pg",
     "forge:regression:pg": "ts-node --transpile-only --project tsconfig.json regression-postgresjs-driver.ts && ts-node --transpile-only --project tsconfig.json regression-v2.2-pg-extensions.ts && npm run build && ts-node --transpile-only --project tsconfig.json regression-pg-migrations.ts && ts-node --transpile-only --project tsconfig.json regression-pg-locking.ts && ts-node --transpile-only --project tsconfig.json regression-pg-json.ts",
     "forge:integration:mongo": "ts-node --transpile-only --project tsconfig.json integration-mongo.ts && npm run forge:regression:mongo",
