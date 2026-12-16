@@ -144,14 +144,16 @@ export interface AggregateNode {
 export interface GroupByNode {
   kind: 'groupBy';
   model: string;
-  by: string[];                            // schema field names to group by
+  // A column, or a computed key (see group-keys.ts).
+  by: Array<string | import('./group-keys').GroupKeySpec>;
   where?: WhereTree;                       // pre-aggregation filter
   // `_count._all` is a synthetic key meaning COUNT(*) (no specific column).
-  _count?: { _all?: boolean } & Record<string, boolean | undefined>;
-  _avg?: Record<string, boolean>;
-  _sum?: Record<string, boolean>;
-  _min?: Record<string, boolean>;
-  _max?: Record<string, boolean>;
+  // A spec entry is a named, optionally filtered / distinct aggregate (group-aggs.ts).
+  _count?: Record<string, boolean | import('./group-aggs').AggSpec | undefined>;
+  _avg?: Record<string, boolean | import('./group-aggs').AggSpec | undefined>;
+  _sum?: Record<string, boolean | import('./group-aggs').AggSpec | undefined>;
+  _min?: Record<string, boolean | import('./group-aggs').AggSpec | undefined>;
+  _max?: Record<string, boolean | import('./group-aggs').AggSpec | undefined>;
   // Post-aggregation filter — Prisma `having` takes the aggregation result
   // shape (e.g. `{ _count: { id: { gt: 5 } } }`). Passed through; compiler
   // interprets.

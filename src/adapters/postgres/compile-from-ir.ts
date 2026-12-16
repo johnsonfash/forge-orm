@@ -21,6 +21,9 @@ import { multiPolygonBbox } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
 import { unknownTargetError } from '../../ir/build/where';
 import { hasFallbackGeo } from '../shared/haversine';
+import { aggRef, groupAggs, type AggBucket, type AggEntry } from '../../ir/group-aggs';
+import { groupKeys, isComputedKey } from '../../ir/group-keys';
+import { groupKeySql } from '../shared/group-sql';
 
 // `a = b` between a parent and a child column. A text link to a uuid key
 // (`recipeId: f.string()` → `id: f.id({ type: 'uuid' })`) is a common schema,
@@ -1564,37 +1567,42 @@ export function compileGroupBy(
   const table = dialect.quoteIdent(m.collection);
   const ctx: CompileCtx = { d: dialect, model: m, table, params, aliasCount: { n: 0 }, schemaOverride, preferIn: dialect.name === 'sqlite' };
 
-  const byCols = node.by.map((f) => `${table}.${dialect.quoteIdent(f)}`);
+  const keys = groupKeys(node);
+  const keyExpr = new Map(keys.map((k) => [k.as, groupKeySql(dialect, `${table}.${dialect.quoteIdent(k.column)}`, k)]));
+  const byCols = keys.map((k) => keyExpr.get(k.as)!);
+  const byList = keys.map((k) => (isComputedKey(k) ? `${keyExpr.get(k.as)} AS ${dialect.quoteIdent(k.as)}` : keyExpr.get(k.as)!));
 
-  const aggSelect: string[] = [];
-  const pushAgg = (bucket: '_count' | '_avg' | '_sum' | '_min' | '_max', field: string, fn: string) => {
-    const colExpr = field === '_all'
-      ? '*'
-      : `${table}.${dialect.quoteIdent(field)}`;
-    const alias = `__agg_${bucket.slice(1)}_${field}`;
-    aggSelect.push(`${fn}(${colExpr}) AS ${dialect.quoteIdent(alias)}`);
+  // `COUNT(*) FILTER (WHERE …)` is Postgres / SQLite / DuckDB only; the CASE
+  // form means the same on all five.
+  const AGG_FN: Record<string, string> = { _count: 'COUNT', _avg: 'AVG', _sum: 'SUM', _min: 'MIN', _max: 'MAX' };
+  const aggExpr = (e: AggEntry): string => {
+    const col = e.field === '_all' ? undefined : `${table}.${dialect.quoteIdent(e.field)}`;
+    let arg = col ?? '*';
+    if (e.where) {
+      if (dialect.name === 'mssql' && hasRelationFilter(e.where)) {
+        throw new Error(`[forge:mssql] groupBy ${e.bucket}.${e.alias}: SQL Server cannot run a relation filter inside an aggregate. Filter on this model's own columns.`);
+      }
+      arg = `CASE WHEN ${compileWhere(ctx, e.where)} THEN ${col ?? '1'} END`;
+    }
+    return `${AGG_FN[e.bucket]}(${e.distinct ? 'DISTINCT ' : ''}${arg})`;
   };
-  if (node._count) for (const [k, v] of Object.entries(node._count)) if (v) pushAgg('_count', k, 'COUNT');
-  if (node._avg)   for (const [k, v] of Object.entries(node._avg))   if (v) pushAgg('_avg',   k, 'AVG');
-  if (node._sum)   for (const [k, v] of Object.entries(node._sum))   if (v) pushAgg('_sum',   k, 'SUM');
-  if (node._min)   for (const [k, v] of Object.entries(node._min))   if (v) pushAgg('_min',   k, 'MIN');
-  if (node._max)   for (const [k, v] of Object.entries(node._max))   if (v) pushAgg('_max',   k, 'MAX');
+  const aggSelect = groupAggs(node).map((e) =>
+    `${aggExpr(e)} AS ${dialect.quoteIdent(`__agg_${e.bucket.slice(1)}_${e.alias}`)}`);
 
-  const selectList = [...byCols, ...aggSelect].join(', ');
+  const selectList = [...byList, ...aggSelect].join(', ');
   const where = compileWhere(ctx, node.where);
-  const groupByClause = node.by.length ? `GROUP BY ${byCols.join(', ')}` : '';
+  const groupByClause = keys.length ? `GROUP BY ${byCols.join(', ')}` : '';
 
   // having: `{ _count: { id: { gt: 5 } } }` → `HAVING COUNT(id) > $n`. The IR
   // builder has already refused buckets, columns and operators it does not
-  // know, so nothing here is skipped.
+  // know, so nothing here is skipped. A name from the request (a filtered or
+  // distinct aggregate) means that aggregate.
   const havingParts: string[] = [];
   if (node.having && typeof node.having === 'object') {
     for (const [bucket, inner] of Object.entries(node.having)) {
-      const fnName = (({ _count: 'COUNT', _avg: 'AVG', _sum: 'SUM', _min: 'MIN', _max: 'MAX' }) as Record<string, string>)[bucket];
-      if (!fnName) throw new Error(`[forge] having: unknown aggregate '${bucket}'.`);
+      if (!AGG_FN[bucket]) throw new Error(`[forge] having: unknown aggregate '${bucket}'.`);
       for (const [field, opObj] of Object.entries(inner as any)) {
-        const colExpr = field === '_all' ? '*' : `${table}.${dialect.quoteIdent(field)}`;
-        const agg = `${fnName}(${colExpr})`;
+        const agg = aggExpr(aggRef(node, bucket as AggBucket, field));
         for (const [op, val] of Object.entries(opObj as Record<string, any>)) {
           if (op === 'in' || op === 'notIn') {
             const arr = val as unknown[];
@@ -1614,20 +1622,12 @@ export function compileGroupBy(
 
   const orderClause = (() => {
     if (!node.orderBy?.length) return '';
-    const AGG_FN: Record<string, string> = {
-      _count: 'COUNT', _avg: 'AVG', _sum: 'SUM', _min: 'MIN', _max: 'MAX',
-    };
     return `ORDER BY ${node.orderBy.map((e) => {
-      if (e.agg) {
-        // The aggregate EXPRESSION, not the SELECT alias, so ordering on a
-        // bucket works whether or not that bucket was also selected.
-        const fn = AGG_FN[e.agg.bucket];
-        const colExpr = e.agg.field === '_all'
-          ? '*'
-          : `${table}.${dialect.quoteIdent(e.agg.field)}`;
-        return dialect.orderClause(`${fn}(${colExpr})`, e.direction, e.nulls);
-      }
-      return dialect.orderClause(`${table}.${dialect.quoteIdent(e.field)}`, e.direction, e.nulls);
+      // The aggregate EXPRESSION, not the SELECT alias, so ordering on a
+      // bucket works whether or not that bucket was also selected.
+      if (e.agg) return dialect.orderClause(aggExpr(aggRef(node, e.agg.bucket as AggBucket, e.agg.field)), e.direction, e.nulls);
+      const expr = keyExpr.get(e.field) ?? `${table}.${dialect.quoteIdent(e.field)}`;
+      return dialect.orderClause(expr, e.direction, e.nulls);
     }).join(', ')}`;
   })();
   const limit = node.limit != null ? `LIMIT ${Number(node.limit)}` : '';
@@ -1649,4 +1649,12 @@ export function compileGroupBy(
 // A uuid column has no LOWER() on Postgres / DuckDB; compare its text.
 function textCol(ctx: CompileCtx, field: string, col: string): string {
   return isUuidCol(ctx.d, ctx.model.fields[field]) ? uuidAsText(ctx.d, col) : col;
+}
+
+function hasRelationFilter(t: WhereTree | undefined): boolean {
+  if (!t) return false;
+  if (t.kind === 'relation') return true;
+  if (t.kind === 'and' || t.kind === 'or') return t.children.some(hasRelationFilter);
+  if (t.kind === 'not') return hasRelationFilter(t.child);
+  return false;
 }

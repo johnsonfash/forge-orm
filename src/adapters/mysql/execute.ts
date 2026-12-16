@@ -7,6 +7,8 @@ import type {
   SelectNode,
   UpdateNode,
 } from '../../ir/types';
+import { groupRowShaper } from '../../ir/group-rows';
+import { fixedOffsetMinutes } from '../../ir/group-keys';
 import { JSON_REL_ALIAS_PREFIX } from '../../ir/types';
 import { MYSQL_ORD_KEY, mysqlJsonEligible, selectedFields } from '../postgres/compile-from-ir';
 import type { ModelDef } from '../../schema/types';
@@ -75,6 +77,8 @@ export interface MysqlExecOpts {
   returning?: boolean;
   /** MySQL 8.0.14+ through a driver whose date parsing forge knows: relations may load as JSON. */
   json?: { timezone: string };
+  /** The driver's date zone (mysql2 `timezone`): 'local', 'Z' or '+01:00'. */
+  dateZone?: string;
 }
 
 // mysql2 returns bools as 0/1, dates as Date, JSON pre-parsed; re-hydrate to
@@ -146,22 +150,12 @@ export async function executeMysqlGroupBy(
   opts: MysqlExecOpts = {},
 ): Promise<any[]> {
   const exec = opts.conn ?? pool;
+  if (node.by.some((b) => typeof b === 'object' && b.unit)) node = await withStoredZone(exec, node, opts.dateZone);
   const a = compileGroupBy(node, model);
   const [rows] = await withMysqlErrors(() => exec.query(a.sql, a.params));
-  return (rows as any[]).map((r) => reshapeGroupByRow(r, node.by));
+  return (rows as any[]).map(groupRowShaper(node, { model }));
 }
 
-function reshapeGroupByRow(row: any, byCols: string[]): any {
-  const out: any = {};
-  for (const c of byCols) out[c] = row[c];
-  for (const k of Object.keys(row)) {
-    const m = k.match(/^__agg_(count|avg|sum|min|max)_(.+)$/);
-    if (!m) continue;
-    out[`_${m[1]}`] ??= {};
-    out[`_${m[1]}`][m[2]] = row[k];
-  }
-  return out;
-}
 
 export async function executeMysqlInsert(
   pool: MysqlPool,
@@ -594,4 +588,30 @@ function dedupeBy(rows: any[], fields: string[]): any[] {
     out.push(r);
   }
   return out;
+}
+
+// DATETIME has no zone: it holds the wall time mysql2 wrote in its own
+// `timezone` (the process's zone unless configured). A day / week key has to
+// start from that zone, and a named zone needs MySQL's time zone tables,
+// without which CONVERT_TZ returns NULL and every row would land in one
+// NULL group. Checked once per zone.
+const zonesSeen = new Set<string>();
+async function withStoredZone(exec: MysqlConn | MysqlPool, node: GroupByNode, dateZone = 'local'): Promise<GroupByNode> {
+  const storedIn = dateZone === 'local'
+    ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+    : dateZone === 'Z' ? 'UTC' : dateZone;
+  const by = node.by.map((b) => (typeof b === 'object' && b.unit ? { ...b, storedIn } : b));
+  for (const z of new Set([storedIn, ...by.map((b) => (typeof b === 'object' ? b.timeZone : undefined))])) {
+    if (!z || fixedOffsetMinutes(z) !== undefined || zonesSeen.has(z)) continue;
+    const [rows] = await withMysqlErrors(() => exec.query(`SELECT CONVERT_TZ('2000-01-01 00:00:00', '+00:00', ?) AS z`, [z])) as any;
+    if (rows?.[0]?.z == null) {
+      throw new Error(
+        `[forge:mysql] groupBy by day / week / … in '${z}': this MySQL server has no time zone tables, so it cannot convert to '${z}'. ` +
+        `Load them (mysql_tzinfo_to_sql /usr/share/zoneinfo | mysql -u root mysql), use a fixed offset like '+01:00'` +
+        (z === storedIn ? `, or set the driver's timezone ('Z') so dates are stored in UTC.` : '.'),
+      );
+    }
+    zonesSeen.add(z);
+  }
+  return { ...node, by };
 }

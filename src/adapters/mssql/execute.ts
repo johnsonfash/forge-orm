@@ -1,6 +1,7 @@
 // SQL Server IR executor — same shape as the Postgres executor with
 // MssqlDriver as the underlying transport.
 
+import { groupRowShaper } from '../../ir/group-rows';
 import type {
   CountNode,
   DeleteNode,
@@ -73,18 +74,6 @@ export async function executeMssqlSelect(
   return out;
 }
 
-function reshapeGroupByRow(row: any, byCols: string[]): any {
-  const out: any = {};
-  for (const c of byCols) out[c] = row[c];
-  for (const k of Object.keys(row)) {
-    const m = k.match(/^__agg_(count|avg|sum|min|max)_(.+)$/);
-    if (!m) continue;
-    const bucketKey = `_${m[1]}`;
-    out[bucketKey] ??= {};
-    out[bucketKey][m[2]] = row[k];
-  }
-  return out;
-}
 
 export async function executeMssqlGroupBy(
   driver: MssqlQueryable,
@@ -95,7 +84,7 @@ export async function executeMssqlGroupBy(
   const exec = opts.client ?? driver;
   const artifact = compileGroupBy(node, model);
   const { rows } = await withMssqlErrors(() => exec.query(artifact.sql, artifact.params));
-  return rows.map((r: any) => reshapeGroupByRow(r, node.by));
+  return rows.map(groupRowShaper(node, { model }));
 }
 
 export async function executeMssqlCount(

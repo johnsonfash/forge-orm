@@ -7,6 +7,7 @@ import type {
   SelectNode,
   UpdateNode,
 } from '../../ir/types';
+import { groupRowShaper } from '../../ir/group-rows';
 import type { ModelDef } from '../../schema/types';
 import { schema } from '../../schema';
 import {
@@ -140,26 +141,6 @@ function decodeJsonRow(model: ModelDef<any>, rel: RelationPlan, row: any): any {
 }
 
 
-// Reshape flat `__agg_<bucket>_<field>` aliases back into the Prisma-shape
-// nested payload `{ <by-cols>, _count: { ... }, _avg: { ... }, ... }`.
-// Numeric aggregates come back as strings on PG (NUMERIC type); coerce.
-function reshapeGroupByRow(row: any, byCols: string[]): any {
-  const out: any = {};
-  for (const c of byCols) out[c] = row[c];
-  for (const k of Object.keys(row)) {
-    const m = k.match(/^__agg_(count|avg|sum|min|max)_(.+)$/);
-    if (!m) continue;
-    const bucketKey = `_${m[1]}`;
-    const field = m[2];
-    out[bucketKey] ??= {};
-    let val = row[k];
-    if (val != null && typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val)) {
-      val = Number(val);
-    }
-    out[bucketKey][field] = val;
-  }
-  return out;
-}
 
 export async function executePgGroupBy(
   pool: PgPoolHandle,
@@ -170,7 +151,7 @@ export async function executePgGroupBy(
   const exec = opts.client ?? pool;
   const artifact = compileGroupBy(node, model);
   const { rows } = await withPgErrors(() => exec.query(artifact.sql, artifact.params));
-  return rows.map((r) => reshapeGroupByRow(r, node.by));
+  return rows.map(groupRowShaper(node, { model }));
 }
 
 export async function executePgCount(

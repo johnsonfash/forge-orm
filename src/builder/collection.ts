@@ -64,6 +64,7 @@ import { currentSession } from '../session-context';
 import { getActiveSchema } from '../schema/active';
 import { applyCascades, cascadeKeyFields, cascadeProbes, hasCascadeWork } from './cascade';
 import { runAtomic } from './atomic';
+import type { AggregateArgs, AggregateResult, GroupByArgs, GroupByResult } from './group-types';
 
 type ResolvedRow<F extends Record<string, Field<any, any>>> = {
   [K in keyof F]: F[K] extends Field<infer T, any> ? T : never;
@@ -542,19 +543,7 @@ export class CollectionWrapper<
   //   `{ <by-col>: value, _count?: {...}, _avg?: {...}, _sum?: {...}, _min?: {...}, _max?: {...} }`
   // `_count._all` is the synthetic COUNT(*) bucket; per-column counts go in
   // `_count.<colName>`. `having` mirrors Prisma's post-aggregate filter shape.
-  async groupBy<A extends {
-    by: Array<keyof F & string>;
-    where?: WhereInput<F>;
-    having?: Record<string, any>;
-    _count?: { _all?: boolean } & { [K in keyof F]?: boolean };
-    _avg?:   { [K in keyof F]?: boolean };
-    _sum?:   { [K in keyof F]?: boolean };
-    _min?:   { [K in keyof F]?: boolean };
-    _max?:   { [K in keyof F]?: boolean };
-    orderBy?: OrderByInput<F> | OrderByInput<F>[];
-    take?: number; limit?: number;
-    skip?: number; offset?: number;
-  }>(args: A): Promise<any[]> {
+  async groupBy<const A extends GroupByArgs<F>>(args: A): Promise<Array<GroupByResult<F, A>>> {
     // `_find`, `findManyStream` and `count` all do these two; groupBy did
     // neither. So a soft-deleted row was counted and summed — and because
     // `aggregate({ _sum: … })` routes through here, a revenue total silently
@@ -1525,14 +1514,7 @@ export class CollectionWrapper<
    * An all-zero-row table still returns an object: the counts are 0 and every
    * sum/avg/min/max is null, rather than `undefined` from an empty array.
    */
-  async aggregate<A extends {
-    where?: WhereInput<F>;
-    _count?: { _all?: boolean } & { [K in keyof F]?: boolean };
-    _avg?:   { [K in keyof F]?: boolean };
-    _sum?:   { [K in keyof F]?: boolean };
-    _min?:   { [K in keyof F]?: boolean };
-    _max?:   { [K in keyof F]?: boolean };
-  }>(args: A): Promise<Record<string, any>>;
+  async aggregate<const A extends AggregateArgs<F>>(args: A): Promise<AggregateResult<F, A>>;
   // Replaces Prisma's aggregateRaw — same signature, returns plain documents
   // with stringified ObjectIds for ergonomic parity.
   async aggregate(args: { pipeline: any[]; options?: any } | any[]): Promise<any[]>;

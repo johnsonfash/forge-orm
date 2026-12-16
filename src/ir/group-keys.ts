@@ -22,6 +22,8 @@ export interface GroupKeySpec {
   timeZone?: string;
   /** Bucket a number: floor(value / bin) * bin. */
   bin?: number;
+  /** Set by the MySQL executor: the zone its DATETIME values are written in. */
+  storedIn?: string;
 }
 
 export interface GroupKey {
@@ -33,6 +35,7 @@ export interface GroupKey {
   unit?: GroupUnit;
   timeZone?: string;
   bin?: number;
+  storedIn?: string;
 }
 
 export type GroupByEntry = string | GroupKeySpec;
@@ -47,6 +50,7 @@ export function groupKeys(node: Pick<GroupByNode, 'by'>): GroupKey[] {
       ...(path.length ? { path } : {}),
       ...(b.unit ? { unit: b.unit, timeZone: b.timeZone ?? 'UTC' } : {}),
       ...(b.bin != null ? { bin: b.bin } : {}),
+      ...(b.storedIn ? { storedIn: b.storedIn } : {}),
     };
   });
 }

@@ -244,11 +244,48 @@ event table is where the planner spills to disk. See
 
 ### Grouping by a derived value
 
-Forge does not emit `GROUP BY <expression>` — the `by` list takes
-column names only. Date-bucket grouping (per day, per week) is the
-common case; see [Date/time aggregation](#datetime-aggregation) for the
-two portable workarounds (a generated column at DDL time, or
-`$queryRaw`).
+An entry of `by` can be a computed key instead of a column:
+`{ as, field, unit?, timeZone?, bin? }`. The row carries it under `as`.
+
+```ts
+await db.ride.groupBy({
+  by: [
+    { as: 'day',  field: 'createdAt', unit: 'day', timeZone: 'Africa/Lagos' },  // a Date: the day's start
+    { as: 'area', field: 'pickup.area' },                                      // inside a json / embed column
+    { as: 'lat',  field: 'pickup.lat', bin: 0.01 },                            // floor(lat / 0.01) * 0.01
+  ],
+  _count: { _all: true },
+  orderBy: { day: 'asc' },
+});
+// [{ day: 2026-03-02T23:00:00.000Z, area: 'Ikeja', lat: 6.52, _count: { _all: 3 } }, …]
+```
+
+- **`unit`** (`minute`, `hour`, `day`, `week`, `month`, `year`) truncates
+  a `dateTime` column; weeks start on Monday. The key is the instant
+  the bucket starts, as a `Date`. `timeZone` is an IANA name or a fixed
+  offset (`'+01:00'`), default `'UTC'`.
+- **`field: 'col.path'`** reads inside a `json` / `embed` column. The
+  value keeps its JSON type, except on SQL Server, where `JSON_VALUE`
+  returns text.
+- **`bin`** buckets a number (a number column, or a path inside a json
+  column) to `floor(value / bin) * bin`.
+- `orderBy` can name a computed key by its `as`.
+
+| | Postgres / PGlite | MySQL | SQLite | DuckDB | SQL Server | MongoDB | IndexedDB |
+|---|---|---|---|---|---|---|---|
+| `unit`, UTC or offset | `date_trunc` | `DATE_FORMAT` / `DATE_ADD` | `strftime` / `date` | `date_trunc` | `DATEADD` / `DATEDIFF`, `SWITCHOFFSET` | `$dateTrunc` | JS |
+| `unit`, IANA zone | yes | needs the server's time zone tables | refused (no zone database) | yes | refused (Windows zone names only) | yes | yes (Intl) |
+| path | `#>` | `JSON_EXTRACT` | `json_extract` | `json_extract` | `JSON_VALUE` (text) | dotted path | JS |
+| `bin` | `FLOOR` | `FLOOR` | arithmetic | `FLOOR` | `FLOOR` | `$floor` | JS |
+
+MySQL's `DATETIME` has no zone: it holds the wall time mysql2 wrote in
+its own `timezone` setting (the process's zone unless you set one).
+Forge starts from that zone, so a day key is right either way, but a
+named zone on either side needs MySQL's time zone tables
+(`mysql_tzinfo_to_sql`). Without them forge throws, naming the zone,
+rather than letting `CONVERT_TZ` return NULL for every row. Setting
+the driver to `timezone: 'Z'` avoids the need for UTC and fixed
+offsets.
 
 ---
 
@@ -343,6 +380,53 @@ for (const row of result) {
 }
 ```
 
+The result is typed from the request: each `by` key with its column's
+type (a `Date | null` for a `unit` key, `number | null` for a `bin`),
+and each bucket with exactly the names asked for — counts are
+`number`, sums and averages `number | null`, min / max the column's
+type or `null`. Asking for `_sum` and reading `_avg` is a type error.
+Counts, sums and averages are JavaScript numbers on every database
+(Postgres and MySQL return NUMERIC / DECIMAL as strings and DuckDB
+returns COUNT as a bigint; before the release after 2.31.0 those
+reached the caller as-is outside Postgres).
+
+### Named aggregates: filtered and distinct
+
+A bucket entry can be a spec instead of `true`:
+`{ field?, where?, distinct? }`. The key becomes the name on the
+result, so one query computes several conditional figures:
+
+```ts
+const stats = await db.ride.aggregate({
+  where: { createdAt: { gte: since } },
+  _count: {
+    _all: true,
+    completed: { where: { status: 'completed' } },
+    cancelled: { where: { status: { in: ['cancelled', 'no_show'] } } },
+    riders:    { field: 'passengerId', distinct: true },
+  },
+  _sum: { revenue: { field: 'fare', where: { status: 'completed' } } },
+  _avg: { fare: { where: { status: 'completed' } } },        // field defaults to the name
+});
+// { _count: { _all, completed, cancelled, riders }, _sum: { revenue }, _avg: { fare } }
+```
+
+- `where` is any filter on the model (relation filters too, except
+  inside an aggregate on SQL Server).
+- `field` defaults to the name; for `_count` with no field it counts
+  rows.
+- `distinct: true` (only on `_count`, which then needs a `field`) is
+  `COUNT(DISTINCT …)`.
+- `having` and `orderBy` can name these aggregates:
+  `having: { _count: { completed: { gte: 10 } } }`,
+  `orderBy: { _sum: { revenue: 'desc' } }`.
+
+SQL emits `COUNT(CASE WHEN <filter> THEN 1 END)` and
+`SUM(CASE WHEN <filter> THEN "fare" END)`, which means the same as
+`FILTER (WHERE …)` and runs on all five SQL databases. MongoDB uses
+`$sum: { $cond: [<filter>, …] }` and `$addToSet` + `$size` for distinct.
+IndexedDB counts in JS. A filtered sum that matches no row is NULL on
+SQL and IndexedDB and 0 on MongoDB (as for a plain `_sum`).
 ### The unbucketed `aggregate` form
 
 For "what's the overall sum across this filter", pass no `by`:
@@ -604,10 +688,22 @@ the end — no accumulation error.
 ## Date/time aggregation
 
 The classic dashboard query: revenue per day for the last 30 days.
-Forge does not expose a portable date-bucket operator in the `by`
-list — `GROUP BY date_trunc('day', "created_at")` is per-dialect SQL.
+Group by a computed key (see
+[Grouping by a derived value](#grouping-by-a-derived-value)):
 
-Three portable workarounds, in order of preference.
+```ts
+await db.order.groupBy({
+  by: [{ as: 'day', field: 'created_at', unit: 'day', timeZone: 'Africa/Lagos' }],
+  where: { created_at: { gte: thirtyDaysAgo } },
+  _sum: { total: true },
+  orderBy: { day: 'asc' },
+});
+```
+
+That is a `GROUP BY` on an expression, so no index serves the grouping
+itself (the `where` on `created_at` still uses one). For a very large
+table, the alternatives below trade a column or raw SQL for an indexed
+bucket.
 
 ### 1. Generated column at DDL time
 
@@ -682,9 +778,10 @@ underlying dates as long as the format is ISO.
 
 ## Aggregating embedded / JSON fields
 
-`groupBy`'s `by` list takes own-scalar column names — not JSON paths.
-For `GROUP BY data->'tier'`, drop to `$queryRaw` (SQL) or the raw
-aggregate pipeline (Mongo). The per-dialect read syntax —
+Group by a path with a computed key:
+`by: [{ as: 'tier', field: 'data.tier' }]` (see
+[Grouping by a derived value](#grouping-by-a-derived-value)). The raw
+forms it replaces, for reference: The per-dialect read syntax —
 `"data"->>'tier'` on PG, `JSON_UNQUOTE(JSON_EXTRACT(...))` on MySQL,
 `json_extract` on SQLite/DuckDB, `JSON_VALUE` on MSSQL — is the same
 syntax forge uses for the `path` operator inside `where`; see

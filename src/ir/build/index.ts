@@ -16,6 +16,8 @@ import { buildProjection } from './projection';
 import { softDeleteField, withSoftDeleteFilter } from './soft-delete';
 import { buildUpdateData } from './data';
 import { buildWhereTree, vanishedWhereError, whereVanished, type SchemaContext } from './where';
+import { AGG_BUCKETS as BUCKET_LIST, type AggBucket, type AggSpec } from '../group-aggs';
+import { GROUP_UNITS, fixedOffsetMinutes, type GroupByEntry, type GroupKeySpec } from '../group-keys';
 
 // High-level entrypoints used by CollectionWrapper (and `compile.*` paths) to
 // turn user args into IR nodes. Each builder is pure — no driver imports.
@@ -263,14 +265,14 @@ export function buildDelete(
 }
 
 export interface BuildGroupByArgs {
-  by: string[];
+  by: GroupByEntry[];
   where?: any;
   having?: any;
-  _count?: { _all?: boolean } & Record<string, boolean | undefined>;
-  _avg?: Record<string, boolean>;
-  _sum?: Record<string, boolean>;
-  _min?: Record<string, boolean>;
-  _max?: Record<string, boolean>;
+  _count?: Record<string, boolean | AggSpecInput | undefined>;
+  _avg?: Record<string, boolean | AggSpecInput | undefined>;
+  _sum?: Record<string, boolean | AggSpecInput | undefined>;
+  _min?: Record<string, boolean | AggSpecInput | undefined>;
+  _max?: Record<string, boolean | AggSpecInput | undefined>;
   orderBy?: any;
   take?: number;
   limit?: number;
@@ -297,12 +299,13 @@ function havingError(model: ModelDef<any>, msg: string): Error {
   );
 }
 
-function normalizeHaving(having: any, model: ModelDef<any>): any {
+function normalizeHaving(having: any, model: ModelDef<any>, aliases: Record<string, Record<string, unknown> | undefined> = {}): any {
   if (having == null) return undefined;
   if (typeof having !== 'object') throw havingError(model, `expected an object, got ${JSON.stringify(having)}.`);
   const out: Record<string, any> = {};
   const add = (bucket: string, field: string, opObj: unknown) => {
-    if (field !== '_all' && model.fields[field] == null) throw havingError(model, `'${field}' is not a column.`);
+    const named = typeof aliases[bucket]?.[field] === 'object';
+    if (field !== '_all' && !named && model.fields[field] == null) throw havingError(model, `'${field}' is not a column or an aggregate named in ${bucket}.`);
     if (field === '_all' && bucket !== '_count') throw havingError(model, `_all only works with _count.`);
     if (opObj === undefined) return;
     if (!opObj || typeof opObj !== 'object' || Array.isArray(opObj)) {
@@ -355,17 +358,18 @@ export function buildGroupBy(
         : `\`${bucket}: { <field>: true }\`.`),
     );
   }
+  const buckets: Partial<Record<AggBucket, Record<string, true | AggSpec>>> = {};
+  for (const bucket of BUCKET_LIST) {
+    const req = (args as unknown as Record<string, Record<string, unknown> | undefined>)[bucket];
+    if (req) buckets[bucket] = normalizeAggBucket(model, bucket, req, schema);
+  }
   return {
     kind: 'groupBy',
     model: modelKey,
-    by: args.by,
+    by: normalizeBy(model, args.by),
     where,
-    having: normalizeHaving(args.having, model),
-    _count: args._count,
-    _avg: args._avg,
-    _sum: args._sum,
-    _min: args._min,
-    _max: args._max,
+    having: normalizeHaving(args.having, model, args as never),
+    ...buckets,
     orderBy: buildOrderBy(args.orderBy, 'groupBy'),
     limit: args.take ?? args.limit,
     offset: args.skip ?? args.offset,
@@ -375,3 +379,146 @@ export function buildGroupBy(
 export { buildWhereTree, buildOrderBy, buildProjection, buildUpdateData, buildCursor };
 export { softDeleteField, withSoftDeleteFilter };
 export type { SchemaContext };
+
+/** A named aggregate as written: `{ field?, where?, distinct? }`. */
+export interface AggSpecInput {
+  field?: string;
+  where?: any;
+  distinct?: boolean;
+}
+
+const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const NUMERIC_KINDS = new Set(['int', 'float', 'decimal', 'bigint']);
+const JSON_KINDS = new Set(['json', 'embed']);
+
+function groupError(model: ModelDef<any>, msg: string): Error {
+  return new Error(`[forge] groupBy on '${model.collection}': ${msg}`);
+}
+
+function normalizeAggBucket(
+  model: ModelDef<any>,
+  bucket: AggBucket,
+  req: Record<string, unknown>,
+  schema?: SchemaContext,
+): Record<string, true | AggSpec> {
+  const out: Record<string, true | AggSpec> = {};
+  for (const [name, v] of Object.entries(req)) {
+    if (v === undefined || v === false) continue;
+    if (v === true) {
+      if (name === '_all' ? bucket !== '_count' : model.fields[name] == null) {
+        throw groupError(model, name === '_all'
+          ? `_all only works with _count.`
+          : `${bucket}.${name}: '${name}' is not a column. To name an aggregate, give it a field: ` +
+            `${bucket}: { ${name}: { field: '<column>' } }.`);
+      }
+      out[name] = true;
+      continue;
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+      throw groupError(model, `${bucket}.${name} takes true or { field?, where?, distinct? }, got ${JSON.stringify(v)}.`);
+    }
+    const spec = v as AggSpecInput;
+    for (const k of Object.keys(spec)) {
+      if (k !== 'field' && k !== 'where' && k !== 'distinct') {
+        throw groupError(model, `${bucket}.${name}: unknown option '${k}' (field, where, distinct).`);
+      }
+    }
+    if (!NAME_RE.test(name)) throw groupError(model, `${bucket}.${name}: an aggregate name must be letters, digits and _.`);
+    const field = spec.field ?? (bucket === '_count' ? '_all' : name);
+    if (field !== '_all' && model.fields[field] == null) {
+      throw groupError(model, `${bucket}.${name}: field '${field}' is not a column.`);
+    }
+    if (field === '_all' && bucket !== '_count') throw groupError(model, `${bucket}.${name} needs a field.`);
+    if (spec.distinct !== undefined && typeof spec.distinct !== 'boolean') {
+      throw groupError(model, `${bucket}.${name}: distinct takes true or false.`);
+    }
+    if (spec.distinct && bucket !== '_count') throw groupError(model, `${bucket}.${name}: distinct only works with _count.`);
+    if (spec.distinct && field === '_all') throw groupError(model, `_count.${name}: distinct needs a field to count.`);
+    const out1: AggSpec = { field };
+    if (spec.where !== undefined) {
+      const w = buildWhereTree(model, spec.where, schema);
+      if (whereVanished(spec.where, w)) throw vanishedWhereError('groupBy', model.collection, spec.where);
+      if (w) out1.where = w;
+    }
+    if (spec.distinct) out1.distinct = true;
+    out[name] = out1;
+  }
+  return out;
+}
+
+function normalizeBy(model: ModelDef<any>, by: unknown): Array<string | GroupKeySpec> {
+  if (!Array.isArray(by)) throw groupError(model, `by takes an array of columns or keys, got ${JSON.stringify(by)}.`);
+  const seen = new Set<string>();
+  return by.map((b) => {
+    if (typeof b === 'string') {
+      if (model.fields[b] == null) throw groupError(model, `by: '${b}' is not a column.`);
+      if (seen.has(b)) throw groupError(model, `by: '${b}' is listed twice.`);
+      seen.add(b);
+      return b;
+    }
+    if (!b || typeof b !== 'object' || Array.isArray(b)) {
+      throw groupError(model, `by takes a column or { as, field, unit?, timeZone?, bin? }, got ${JSON.stringify(b)}.`);
+    }
+    const k = b as GroupKeySpec;
+    for (const key of Object.keys(k)) {
+      if (!['as', 'field', 'unit', 'timeZone', 'bin'].includes(key)) {
+        throw groupError(model, `by: unknown option '${key}' (as, field, unit, timeZone, bin).`);
+      }
+    }
+    if (typeof k.as !== 'string' || !NAME_RE.test(k.as) || k.as.startsWith('__')) {
+      throw groupError(model, `by: 'as' must be a name of letters, digits and _ (got ${JSON.stringify(k.as)}).`);
+    }
+    if (seen.has(k.as)) throw groupError(model, `by: '${k.as}' is listed twice.`);
+    seen.add(k.as);
+    if (typeof k.field !== 'string') throw groupError(model, `by '${k.as}': field is required.`);
+    const [column, ...path] = k.field.split('.');
+    const def = model.fields[column] as { kind?: string; geo?: unknown } | undefined;
+    if (!def) throw groupError(model, `by '${k.as}': '${column}' is not a column.`);
+    if (path.length) {
+      if (!JSON_KINDS.has(def.kind ?? '')) {
+        throw groupError(model, `by '${k.as}': '${column}' is a ${def.kind} column; a dotted path needs a json or embed column.`);
+      }
+      for (const p of path) {
+        if (!NAME_RE.test(p) && !/^\d+$/.test(p)) throw groupError(model, `by '${k.as}': path part '${p}' must be letters, digits and _.`);
+      }
+    }
+    if (k.unit !== undefined) {
+      if (!GROUP_UNITS.includes(k.unit)) throw groupError(model, `by '${k.as}': unit must be one of ${GROUP_UNITS.join(', ')}.`);
+      if (path.length || def.kind !== 'dateTime') throw groupError(model, `by '${k.as}': unit needs a dateTime column.`);
+      if (k.bin !== undefined) throw groupError(model, `by '${k.as}': use unit or bin, not both.`);
+    }
+    if (k.timeZone !== undefined) {
+      if (k.unit === undefined) throw groupError(model, `by '${k.as}': timeZone only works with unit.`);
+      if (!validTimeZone(k.timeZone)) {
+        throw groupError(model, `by '${k.as}': '${k.timeZone}' is not a time zone (an IANA name like 'Africa/Lagos', 'UTC', or an offset like '+01:00').`);
+      }
+    }
+    if (k.bin !== undefined) {
+      if (typeof k.bin !== 'number' || !Number.isFinite(k.bin) || k.bin <= 0) {
+        throw groupError(model, `by '${k.as}': bin takes a positive number.`);
+      }
+      if (!path.length && !NUMERIC_KINDS.has(def.kind ?? '')) {
+        throw groupError(model, `by '${k.as}': bin needs a number column or a path inside a json column.`);
+      }
+    }
+    const out: GroupKeySpec = { as: k.as, field: k.field };
+    if (k.unit) { out.unit = k.unit; out.timeZone = normalizeZone(k.timeZone ?? 'UTC'); }
+    if (k.bin !== undefined) out.bin = k.bin;
+    return out;
+  });
+}
+
+function validTimeZone(tz: unknown): boolean {
+  if (typeof tz !== 'string' || !/^[A-Za-z0-9_+\-/:]+$/.test(tz)) return false;
+  if (fixedOffsetMinutes(tz) !== undefined) return Math.abs(fixedOffsetMinutes(tz)!) < 24 * 60;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
+}
+
+// 'utc' / 'Z' / '+0100' → 'UTC' / '+01:00', so every compiler sees one spelling.
+function normalizeZone(tz: string): string {
+  const off = fixedOffsetMinutes(tz);
+  if (off === undefined) return tz;
+  if (off === 0) return 'UTC';
+  const a = Math.abs(off);
+  return `${off < 0 ? '-' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}`;
+}

@@ -1,4 +1,5 @@
 import type { ClientSession, Db, Document } from 'mongodb';
+import { groupRowShaper } from '../../ir/group-rows';
 import { getDefaultClient } from './client';
 import type {
   CountNode,
@@ -720,21 +721,6 @@ export { applyProjectionAndHydration };
 
 void notFoundError;
 
-// Reshape Mongo's $group output back into Prisma's nested `{ <by>, _count,
-// _avg, _sum, _min, _max }` payload. The compiler emits flat `__agg_<bucket>_
-// <field>` aliases; we re-bucket them here.
-function reshapeMongoGroupByRow(doc: any, byCols: string[]): any {
-  const out: any = {};
-  const id = doc._id ?? {};
-  for (const c of byCols) out[c] = id[c];
-  for (const k of Object.keys(doc)) {
-    const m = k.match(/^__agg_(count|avg|sum|min|max)_(.+)$/);
-    if (!m) continue;
-    out[`_${m[1]}`] ??= {};
-    out[`_${m[1]}`][m[2]] = doc[k];
-  }
-  return out;
-}
 
 export async function executeGroupBy(
   node: GroupByNode,
@@ -742,11 +728,12 @@ export async function executeGroupBy(
   opts: ExecOpts = {},
 ): Promise<any[]> {
   if (hasRelationFilter(node.where)) node = { ...node, where: await resolveRelationFilters(model, node.where!, opts) };
+  node = await resolveAggFilters(node, model, opts);
   const artifact = compileGroupBy(node, model);
   const coll = mongoDb(opts).collection(artifact.collection);
   const sessOpt = opts.session ? { session: opts.session } : undefined;
   const docs = await coll.aggregate(artifact.args.pipeline, sessOpt).toArray();
-  return docs.map((d) => reshapeMongoGroupByRow(d, node.by));
+  return docs.map(groupRowShaper(node, { model, keysOf: (d) => d._id }));
 }
 
 export async function executeCount(
@@ -951,6 +938,21 @@ function dedupeBy(rows: any[], fields: string[]): any[] {
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(r);
+  }
+  return out;
+}
+
+// A filtered aggregate's relation filter becomes a key list, like a where's.
+async function resolveAggFilters(node: GroupByNode, model: ModelDef<any>, opts: ExecOpts): Promise<GroupByNode> {
+  let out = node;
+  for (const bucket of ['_count', '_avg', '_sum', '_min', '_max'] as const) {
+    const req = node[bucket];
+    if (!req) continue;
+    for (const [name, v] of Object.entries(req)) {
+      if (!v || v === true || !v.where || !hasRelationFilter(v.where)) continue;
+      const where = await resolveRelationFilters(model, v.where, opts);
+      out = { ...out, [bucket]: { ...out[bucket], [name]: { ...v, where } } };
+    }
   }
   return out;
 }

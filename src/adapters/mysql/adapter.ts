@@ -130,6 +130,7 @@ export class MysqlAdapter implements Adapter {
     const o: MysqlExecOpts = opts?.session ? { conn: opts.session as MysqlConn } : {};
     if (this._returning) o.returning = true;
     if (this._json) o.json = this._json;
+    o.dateZone = (this._driver as MysqlDriver | undefined)?.dates?.timezone;
     return o;
   }
 

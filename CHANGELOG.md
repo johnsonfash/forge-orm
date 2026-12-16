@@ -82,6 +82,40 @@ and DuckDB have no `LIKE` for `uuid` ("operator does not exist: uuid ~~
 unknown"); the column's text is matched now, and `mode: 'insensitive'`
 (`LOWER(uuid)`) works too. Tests: `uuid-like.spec.ts`.
 
+**Added: filtered and distinct aggregates.** A bucket entry can be a named
+spec instead of `true`: `_count: { done: { where: { status: 'done' } },
+riders: { field: 'passengerId', distinct: true } }`, `_sum: { paid: { field:
+'fare', where: { … } } }`. The key is the name on the result; `having` and
+`orderBy` can use it. SQL emits `COUNT(CASE WHEN … THEN 1 END)` (the portable
+form of `FILTER (WHERE …)`) and `COUNT(DISTINCT …)`; MongoDB `$cond` inside the
+accumulator and `$addToSet` + `$size`; IndexedDB counts in JS. All databases;
+SQL Server refuses a relation filter inside an aggregate. Tests:
+`groupby-computed.spec.ts` (SQLite, IndexedDB, MongoDB, Postgres, PGlite,
+MySQL, DuckDB; SQL Server by its SQL text).
+
+**Added: computed group keys.** A `by` entry can be `{ as, field, unit?,
+timeZone?, bin? }`: a `dateTime` truncated to minute / hour / day / week
+(Monday) / month / year in a time zone (the key is the bucket's start as a
+`Date`), a path inside a json / embed column (`field: 'pickup.area'`), or a
+number bucketed as `floor(x / bin) * bin`. `orderBy` can name the key. IANA
+zones work on Postgres, PGlite, DuckDB, MongoDB, IndexedDB and MySQL (with
+its time zone tables loaded; forge throws instead of grouping everything
+under NULL when they are missing); SQLite and SQL Server take `'UTC'` or a
+fixed offset and refuse a named zone.
+
+**Added: typed groupBy and aggregate results.** Both returned `any`. The
+result type now follows the request: `by` keys with their column types (a
+`Date | null` for a unit key), and each bucket with exactly the names asked
+for (`number` counts, `number | null` sums and averages, min / max in the
+column's type). Test: `groupby-types.typetest.ts`.
+
+**Changed: aggregate values are numbers everywhere.** Counts, sums and
+averages come back as JavaScript numbers on every database, and min / max of
+a number column too. MySQL returned DECIMAL sums and averages as strings,
+SQL Server and DuckDB likewise in places, and DuckDB returned COUNT as a
+bigint; Postgres already converted. A `by` column must now be a column of the
+model (a typo used to reach the database as an unknown column).
+
 **Docs: LOCKING.md** taught hand-written `SELECT … FOR UPDATE` through
 `$queryRaw` on Postgres, MySQL and SQL Server, though `lock:` covers all
 three. Every example now uses `lock: 'update'` (with `skipLocked` /

@@ -19,6 +19,8 @@ import { assertMongoGeoSrid, toGeoJson } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
 import { unknownTargetError } from '../../ir/build/where';
 import { itemFilter } from '../../ir/list-items';
+import { aggRef, groupAggs, type AggBucket, type AggEntry } from '../../ir/group-aggs';
+import { fixedOffsetMinutes, groupKeys, type GroupKey } from '../../ir/group-keys';
 
 // Mongo IR consumer — takes adapter-agnostic IR nodes and emits the exact
 // args object you'd pass to the mongodb driver. The IR builders carry values
@@ -805,65 +807,75 @@ export function compileGroupBy(node: GroupByNode, modelOverride?: ModelDef<any>)
     if (Object.keys(f).length) pipeline.push({ $match: f });
   }
 
+  const keys = groupKeys(node);
   const groupId: Record<string, any> = {};
-  for (const f of node.by) groupId[f] = `$${appKeyToDbKey(f)}`;
+  for (const k of keys) groupId[k.as] = mongoKeyExpr(k);
   const groupStage: Record<string, any> = { _id: groupId };
+  const sized: string[] = [];
 
-  // Flat aliases ($sum/$avg/$min/$max). _count._all → $sum: 1.
-  const addAgg =(bucket: '_count' | '_avg' | '_sum' | '_min' | '_max', field: string, mongoOp: string) => {
-    const alias = `__agg_${bucket.slice(1)}_${field}`;
-    if (field === '_all') groupStage[alias] = { $sum: 1 };
+  // Flat aliases. A filtered aggregate is the same accumulator over
+  // `$cond: [condition, value, null]` (null is skipped by all of them); a
+  // distinct count collects a set and takes its size after the $group.
+  const aliasOf = (e: AggEntry) => `__agg_${e.bucket.slice(1)}_${e.alias}`;
+  const addAgg = (e: AggEntry) => {
+    const alias = aliasOf(e);
+    if (alias in groupStage) return alias;
+    const val = e.field === '_all' ? 1 : `$${appKeyToDbKey(e.field)}`;
+    const conds: any[] = [];
+    if (e.where) conds.push(mongoExprFromWhere(m, e.where));
     // `_count: { email: true }` counts the rows where it is set, as SQL's
-    // COUNT(col) does. It was `$sum: '$email'`, which adds the values up: 0
-    // for text, a total for numbers.
-    else if (bucket === '_count') groupStage[alias] = { $sum: { $cond: [{ $gt: [`$${appKeyToDbKey(field)}`, null] }, 1, 0] } };
-    else groupStage[alias] = { [mongoOp]: `$${appKeyToDbKey(field)}` };
+    // COUNT(col) does. It was `$sum: '$email'`, which adds the values up.
+    if (e.bucket === '_count' && e.field !== '_all') conds.push({ $gt: [val, null] });
+    const cond = conds.length === 0 ? undefined : conds.length === 1 ? conds[0] : { $and: conds };
+    if (e.bucket === '_count' && e.distinct) {
+      groupStage[alias] = { $addToSet: { $cond: [cond, val, '$$REMOVE'] } };
+      sized.push(alias);
+    } else if (e.bucket === '_count') {
+      groupStage[alias] = { $sum: cond ? { $cond: [cond, 1, 0] } : 1 };
+    } else {
+      const op = ({ _avg: '$avg', _sum: '$sum', _min: '$min', _max: '$max' } as Record<string, string>)[e.bucket];
+      groupStage[alias] = { [op]: cond ? { $cond: [cond, val, null] } : val };
+    }
+    return alias;
   };
-  if (node._count) for (const [k, v] of Object.entries(node._count)) if (v) addAgg('_count', k, '$sum');
-  if (node._avg)   for (const [k, v] of Object.entries(node._avg))   if (v) addAgg('_avg',   k, '$avg');
-  if (node._sum)   for (const [k, v] of Object.entries(node._sum))   if (v) addAgg('_sum',   k, '$sum');
-  if (node._min)   for (const [k, v] of Object.entries(node._min))   if (v) addAgg('_min',   k, '$min');
-  if (node._max)   for (const [k, v] of Object.entries(node._max))   if (v) addAgg('_max',   k, '$max');
+  for (const e of groupAggs(node)) addAgg(e);
+
+  // A having / orderBy on an aggregate the caller did not ask for still needs
+  // the accumulator (matching on a missing field kept no group); it is
+  // computed, used and dropped.
+  const hidden: string[] = [];
+  const refAlias = (bucket: string, name: string) => {
+    const e = aggRef(node, bucket as AggBucket, name);
+    const alias = aliasOf(e);
+    if (!(alias in groupStage)) { addAgg(e); hidden.push(alias); }
+    return alias;
+  };
+  const havingMatch: Record<string, any> = {};
+  for (const [bucket, inner] of Object.entries(node.having ?? {})) {
+    for (const [field, opObj] of Object.entries(inner as any)) {
+      const alias = refAlias(bucket, field);
+      const cmp: Record<string, any> = {};
+      for (const [op, val] of Object.entries(opObj as Record<string, any>)) {
+        const mongoOp = (({ gt: '$gt', gte: '$gte', lt: '$lt', lte: '$lte', equals: '$eq', not: '$ne', in: '$in', notIn: '$nin' }) as Record<string, string>)[op];
+        if (!mongoOp) throw new Error(`[forge] having: unknown operator '${op}'.`);
+        cmp[mongoOp] = val;
+      }
+      if (Object.keys(cmp).length) havingMatch[alias] = cmp;
+    }
+  }
+  const sort: Record<string, 1 | -1> = {};
+  for (const e of node.orderBy ?? []) {
+    const path = e.agg
+      ? refAlias(e.agg.bucket, e.agg.field)
+      : keys.some((k) => k.as === e.field) ? `_id.${e.field}` : appKeyToDbKey(e.field);
+    sort[path] = e.direction === 'desc' ? -1 : 1;
+  }
 
   pipeline.push({ $group: groupStage });
-
-  if (node.having && typeof node.having === 'object') {
-    const havingMatch: Record<string, any> = {};
-    const hidden: string[] = [];
-    for (const [bucket, inner] of Object.entries(node.having)) {
-      for (const [field, opObj] of Object.entries(inner as any)) {
-        const alias = `__agg_${bucket.replace(/^_/, '')}_${field}`;
-        // A having on an aggregate the caller did not ask for still needs
-        // the accumulator; matching on the missing field kept no group.
-        if (!(alias in groupStage)) {
-          const op = (({ _count: '$sum', _avg: '$avg', _sum: '$sum', _min: '$min', _max: '$max' }) as Record<string, string>)[bucket];
-          addAgg(bucket as never, field, op);
-          hidden.push(alias);
-        }
-        const cmp: Record<string, any> = {};
-        for (const [op, val] of Object.entries(opObj as Record<string, any>)) {
-          const mongoOp = (({ gt: '$gt', gte: '$gte', lt: '$lt', lte: '$lte', equals: '$eq', not: '$ne', in: '$in', notIn: '$nin' }) as Record<string, string>)[op];
-          if (!mongoOp) throw new Error(`[forge] having: unknown operator '${op}'.`);
-          cmp[mongoOp] = val;
-        }
-        if (Object.keys(cmp).length) havingMatch[alias] = cmp;
-      }
-    }
-    if (Object.keys(havingMatch).length) pipeline.push({ $match: havingMatch });
-    if (hidden.length) pipeline.push({ $unset: hidden });
-  }
-
-  if (node.orderBy?.length) {
-    const sort: Record<string, 1 | -1> = {};
-    for (const e of node.orderBy) {
-      // An aggregate order targets the $group output alias directly.
-      const path = e.agg
-        ? `__agg_${e.agg.bucket.slice(1)}_${e.agg.field}`
-        : node.by.includes(e.field) ? `_id.${e.field}` : appKeyToDbKey(e.field);
-      sort[path] = e.direction === 'desc' ? -1 : 1;
-    }
-    pipeline.push({ $sort: sort });
-  }
+  if (sized.length) pipeline.push({ $set: Object.fromEntries(sized.map((a) => [a, { $size: `$${a}` }])) });
+  if (Object.keys(havingMatch).length) pipeline.push({ $match: havingMatch });
+  if (Object.keys(sort).length) pipeline.push({ $sort: sort });
+  if (hidden.length) pipeline.push({ $unset: hidden });
   if (node.offset != null) pipeline.push({ $skip: node.offset });
   if (node.limit  != null) pipeline.push({ $limit: node.limit });
 
@@ -873,4 +885,85 @@ export function compileGroupBy(node: GroupByNode, modelOverride?: ModelDef<any>)
     op: 'aggregate',
     args: { pipeline },
   };
+}
+
+// A computed groupBy key as an aggregation expression.
+function mongoKeyExpr(k: GroupKey): any {
+  let v: any = `$${appKeyToDbKey(k.column)}${k.path ? '.' + k.path.join('.') : ''}`;
+  if (k.unit) {
+    const tz = k.timeZone ?? 'UTC';
+    return { $dateTrunc: { date: v, unit: k.unit, timezone: fixedOffsetMinutes(tz) === 0 ? 'UTC' : tz, ...(k.unit === 'week' ? { startOfWeek: 'monday' } : {}) } };
+  }
+  if (k.bin != null) {
+    v = { $convert: { input: v, to: 'double', onError: null, onNull: null } };
+    return { $multiply: [{ $floor: { $divide: [v, k.bin] } }, k.bin] };
+  }
+  return v;
+}
+
+// The condition of a filtered aggregate, as an aggregation expression. The
+// where is compiled to a query filter first (so values are coerced exactly as
+// a find coerces them) and the filter is then translated. Query semantics are
+// kept where expressions differ: a missing field equals null, a comparison
+// never matches null, a regex only matches strings.
+export function mongoExprFromWhere(model: ModelDef<any>, tree: WhereTree): any {
+  return filterToExpr(compileWhere(model, tree));
+}
+
+function filterToExpr(f: Record<string, any>): any {
+  const parts: any[] = [];
+  for (const [k, v] of Object.entries(f)) {
+    if (k === '$and' || k === '$or' || k === '$nor') {
+      const xs = (v as any[]).map(filterToExpr);
+      parts.push(k === '$nor' ? { $not: [{ $or: xs }] } : { [k]: xs });
+    } else if (k === '$expr') {
+      parts.push(v);
+    } else if (k.startsWith('$')) {
+      throw new Error(`[forge:mongo] a filtered aggregate cannot use '${k}' on MongoDB. Use plain comparisons on this model's columns.`);
+    } else {
+      parts.push(fieldToExpr(`$${k}`, v));
+    }
+  }
+  return parts.length === 0 ? true : parts.length === 1 ? parts[0] : { $and: parts };
+}
+
+function isOperatorDoc(v: unknown): v is Record<string, any> {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || v instanceof Date || v instanceof RegExp) return false;
+  const ks = Object.keys(v);
+  return ks.length > 0 && ks.every((k) => k.startsWith('$'));
+}
+
+function fieldToExpr(path: string, v: unknown): any {
+  if (!isOperatorDoc(v)) return eqExpr(path, v);
+  const parts: any[] = [];
+  const doc = v as Record<string, any>;
+  for (const [op, x] of Object.entries(doc)) {
+    switch (op) {
+      case '$eq': parts.push(eqExpr(path, x)); break;
+      case '$ne': parts.push({ $not: [eqExpr(path, x)] }); break;
+      case '$gt': case '$gte': case '$lt': case '$lte':
+        parts.push({ $and: [{ $gt: [path, null] }, { [op]: [path, x] }] });
+        break;
+      case '$in': parts.push({ $in: [{ $ifNull: [path, null] }, x] }); break;
+      case '$nin': parts.push({ $not: [{ $in: [{ $ifNull: [path, null] }, x] }] }); break;
+      case '$exists': parts.push(x ? { $ne: [{ $type: path }, 'missing'] } : { $eq: [{ $type: path }, 'missing'] }); break;
+      case '$regex': {
+        const re = x instanceof RegExp ? x.source : String(x);
+        const options = (x instanceof RegExp ? x.flags.replace(/[gyu]/g, '') : '') + (doc.$options ?? '');
+        parts.push({ $cond: [{ $eq: [{ $type: path }, 'string'] }, { $regexMatch: { input: path, regex: re, ...(options ? { options } : {}) } }, false] });
+        break;
+      }
+      case '$options': break;
+      case '$not': parts.push({ $not: [fieldToExpr(path, x)] }); break;
+      default:
+        throw new Error(`[forge:mongo] a filtered aggregate cannot use '${op}' on MongoDB. Use plain comparisons on this model's columns.`);
+    }
+  }
+  return parts.length === 1 ? parts[0] : { $and: parts };
+}
+
+function eqExpr(path: string, x: unknown): any {
+  if (x === null) return { $lte: [path, null] };
+  if (x instanceof RegExp) return fieldToExpr(path, { $regex: x });
+  return { $eq: [path, x] };
 }

@@ -7,6 +7,7 @@ import type {
   SelectNode,
   UpdateNode,
 } from '../../ir/types';
+import { groupRowShaper } from '../../ir/group-rows';
 import type { ModelDef } from '../../schema/types';
 import { schema } from '../../schema';
 import {
@@ -142,20 +143,9 @@ export async function executeSqliteGroupBy(
   const exec = opts.db ?? db;
   const artifact = compileGroupBy(node, model);
   const rows = await withSqliteErrors(() => exec.all(artifact.sql, encodeParams(artifact.params)));
-  return rows.map((r) => reshapeGroupByRow(r, node.by));
+  return rows.map(groupRowShaper(node, { model }));
 }
 
-function reshapeGroupByRow(row: any, byCols: string[]): any {
-  const out: any = {};
-  for (const c of byCols) out[c] = row[c];
-  for (const k of Object.keys(row)) {
-    const m = k.match(/^__agg_(count|avg|sum|min|max)_(.+)$/);
-    if (!m) continue;
-    out[`_${m[1]}`] ??= {};
-    out[`_${m[1]}`][m[2]] = row[k];
-  }
-  return out;
-}
 
 // Writes use RETURNING * (SQLite 3.35+, 2021).
 

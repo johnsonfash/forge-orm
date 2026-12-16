@@ -2,6 +2,7 @@
 // PG-compatible for the queries forge emits), wired to a DuckdbQueryable
 // from `./driver.ts`.
 
+import { groupRowShaper } from '../../ir/group-rows';
 import type {
   CountNode,
   DeleteNode,
@@ -73,23 +74,6 @@ export async function executeDuckdbSelect(
   return out;
 }
 
-function reshapeGroupByRow(row: any, byCols: string[]): any {
-  const out: any = {};
-  for (const c of byCols) out[c] = row[c];
-  for (const k of Object.keys(row)) {
-    const m = k.match(/^__agg_(count|avg|sum|min|max)_(.+)$/);
-    if (!m) continue;
-    const bucketKey = `_${m[1]}`;
-    const field = m[2];
-    out[bucketKey] ??= {};
-    let val = row[k];
-    if (val != null && typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val)) {
-      val = Number(val);
-    }
-    out[bucketKey][field] = val;
-  }
-  return out;
-}
 
 export async function executeDuckdbGroupBy(
   driver: DuckdbQueryable,
@@ -100,7 +84,7 @@ export async function executeDuckdbGroupBy(
   const exec = opts.client ?? driver;
   const artifact = compileGroupBy(node, model);
   const { rows } = await withDuckdbErrors(() => exec.query(artifact.sql, artifact.params));
-  return rows.map((r: any) => reshapeGroupByRow(r, node.by));
+  return rows.map(groupRowShaper(node, { model, jsonText: true }));
 }
 
 /**

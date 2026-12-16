@@ -237,8 +237,14 @@ function jsCompare(a: unknown, b: unknown): number {
   if (a == null) return -1;
   if (b == null) return 1;
   if (typeof a === 'number' && typeof b === 'number') return a - b;
-  if (a instanceof Date && b instanceof Date) return a.getTime() - b.getTime();
+  // A Date read back from the store can come from another realm (structured
+  // clone), where instanceof fails and String() sorts by weekday name.
+  if (isDate(a) && isDate(b)) return a.getTime() - b.getTime();
   return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+}
+
+function isDate(v: unknown): v is Date {
+  return Object.prototype.toString.call(v) === '[object Date]';
 }
 
 function findLeaf(w: WhereTree | undefined, op: string): WhereLeaf | undefined {

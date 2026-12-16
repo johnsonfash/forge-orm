@@ -1401,6 +1401,24 @@ having: { total: { _sum: { gte: 120 } } }   // field-first (Prisma)
 having: { _sum: { total: { gte: 120 } } }   // bucket-first
 ```
 
+A bucket entry can also be a named aggregate with a filter or `distinct`,
+and a `by` entry can be a computed key: a date truncated to a unit in a
+time zone, a path inside a json column, or a number bucketed by `bin`.
+Results are typed from the request.
+
+```ts
+const perDay = await db.ride.groupBy({
+  by: [{ as: 'day', field: 'createdAt', unit: 'day', timeZone: 'Africa/Lagos' }],
+  _count: { _all: true, completed: { where: { status: 'completed' } }, riders: { field: 'passengerId', distinct: true } },
+  _sum: { revenue: { field: 'fare', where: { status: 'completed' } } },
+  orderBy: { day: 'asc' },
+});
+// perDay[0].day: Date, perDay[0]._count.completed: number, perDay[0]._sum.revenue: number | null
+```
+
+See [AGGREGATIONS.md](./AGGREGATIONS.md#named-aggregates-filtered-and-distinct)
+for what each database emits.
+
 ### Distinct
 
 `distinct` on `findMany` returns one row per distinct value-combination of the
