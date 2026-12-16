@@ -23,7 +23,7 @@ import { withSqliteErrors } from './errors';
 import { rowDecoder, parseJsonText, parseIsoDate, type Convert } from '../shared/row-decoder';
 import type { SqliteDriver } from './driver';
 import { fromDriverBytes } from '../../bytes';
-import { distinctIsExact, hydrateManyRelation, hydrateOneRelation, liftRelationCounts, type WindowedPaging } from '../../ir/hydrate-many';
+import { distinctIsExact, hydrateManyRelation, hydrateOneRelation, liftRelationCounts, hasRelationTotals, type WindowedPaging } from '../../ir/hydrate-many';
 import { refineFallbackGeo } from '../shared/haversine';
 
 // Compiled SQL is reused per query shape; see ir/compile-cache.ts.
@@ -117,7 +117,7 @@ export async function executeSqliteSelect(
   if (node.distinct?.length && !distinctIsExact(node)) rows = dedupeBy(rows, node.distinct);
   // Fallback geoPoint refinement — exact-circle + sort post-process.
   rows = refineFallbackGeo(rows, node, model);
-  if (node.projection?.counts?.length) liftRelationCounts(rows, node.projection.counts);
+  if (hasRelationTotals(node.projection)) liftRelationCounts(rows, node.projection);
   if (node.hydration?.length) await hydrate(exec, rows, model, node.hydration);
   return rows;
 }

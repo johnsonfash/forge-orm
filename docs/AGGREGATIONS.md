@@ -166,6 +166,45 @@ children. `include: { _count: true }` counts every to-many relation.
 Anything else under `_count` (an unknown relation, `{ take }`, a
 missing `select`) throws instead of being dropped.
 
+### Sum / average / min / max over a relation
+
+`_sum`, `_avg`, `_min` and `_max` sit next to `_count` in `select` or
+`include` and compute one value per parent row over a to-many relation:
+
+```ts
+await db.driver.findMany({
+  select: {
+    id: true,
+    _avg: { select: {
+      rating: { relation: 'ratingsReceived', field: 'stars' },
+      recent: { relation: 'ratingsReceived', field: 'stars', orderBy: { createdAt: 'desc' }, take: 500 },
+    } },
+    _sum: { select: { earned: { relation: 'trips', field: 'fare', where: { status: 'completed' } } } },
+  },
+});
+// [{ id, _avg: { rating: 4.6, recent: 4.8 }, _sum: { earned: 182000 } }, …]
+```
+
+- The key is the name on the result. `relation` defaults to the key, so
+  `_avg: { select: { ratings: { field: 'stars' } } }` works too.
+- `where` filters the related rows. `orderBy` + `take` keep only the
+  first N rows per parent ("the average of the latest 500 ratings").
+  `take` without `orderBy` throws, because which rows count would be up
+  to the database.
+- With no related rows the value is `null` (on MongoDB too).
+- Soft-deleted related rows are left out, as for `_count`.
+
+SQL runs a correlated subquery per aggregate. With `take` it becomes a
+derived table: `(SELECT AVG(t.v) FROM (SELECT c.stars AS v … ORDER BY …
+LIMIT 500) t)` (`TOP (500)` on SQL Server). On MySQL that needs 8.0.14+,
+because the derived table reads the parent row; MariaDB does not
+support it. MongoDB runs one `$group` per aggregate over the page's
+children (`$topN` for `take`, MongoDB 5.2+). IndexedDB computes in JS.
+Index the relation's foreign key, plus the `orderBy` column for
+`take`. The type of a `_min` / `_max` follows the column when `field`
+is a literal type (`field: 'createdAt' as const`); otherwise it is
+`unknown`.
+
 ### `count` accepts `take` / `skip` / `cursor`
 
 `count` honours the same pagination args as `findMany`. The common use

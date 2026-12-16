@@ -26,7 +26,7 @@ import { withMysqlErrors } from './errors';
 import { rowDecoder, parseJsonText, type Convert } from '../shared/row-decoder';
 import { buildSelect, buildWhereTree } from '../../ir/build';
 import { fromDriverBytes } from '../../bytes';
-import { distinctIsExact, hydrateManyRelation, hydrateOneRelation, liftRelationCounts, type WindowedPaging } from '../../ir/hydrate-many';
+import { distinctIsExact, hydrateManyRelation, hydrateOneRelation, liftRelationCounts, hasRelationTotals, type WindowedPaging } from '../../ir/hydrate-many';
 import { refineFallbackGeo } from '../shared/haversine';
 
 // Compiled SQL is reused per query shape; see ir/compile-cache.ts.
@@ -123,7 +123,7 @@ export async function executeMysqlSelect(
   if (node.distinct?.length && !distinctIsExact(node)) out = dedupeBy(out, node.distinct);
   // Fallback geoPoint refinement — bbox prefilter → exact circle + sort.
   out = refineFallbackGeo(out, node, model);
-  if (node.projection?.counts?.length) liftRelationCounts(out, node.projection.counts);
+  if (hasRelationTotals(node.projection)) liftRelationCounts(out, node.projection);
   if (node.hydration?.length) {
     const rest = opts.json ? liftMysqlJsonRelations(out, model, node.hydration, opts.json.timezone, false) : node.hydration;
     if (rest.length) await hydrate(pool, opts, out, model, rest);
@@ -573,7 +573,7 @@ function decodeJsonObject(model: ModelDef<any>, n: Partial<SelectNode>, src: any
     const v = obj[k];
     if (v != null) obj[k] = c(v);
   }
-  if (n.projection?.counts?.length) liftRelationCounts([obj], n.projection.counts);
+  if (hasRelationTotals(n.projection)) liftRelationCounts([obj], n.projection);
   if (n.hydration?.length) liftMysqlJsonRelations([obj], model, n.hydration, timezone, true);
   return obj;
 }

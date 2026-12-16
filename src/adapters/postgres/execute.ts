@@ -24,7 +24,7 @@ import { shapeCached, worthCaching, worthCachingInline } from '../../ir/compile-
 import { JSON_ORD_ALIAS, JSON_REL_ALIAS_PREFIX } from '../../ir/types';
 import { withPgErrors } from './errors';
 import { decodeWideIntegerRows, decodeWideIntegers } from '../shared/wide-int';
-import { hydrateManyRelation, hydrateOneRelation, liftRelationCounts, type WindowedPaging } from '../../ir/hydrate-many';
+import { hydrateManyRelation, hydrateOneRelation, liftRelationCounts, hasRelationTotals, type WindowedPaging } from '../../ir/hydrate-many';
 import { refineFallbackGeo } from '../shared/haversine';
 
 // Compiled SQL is reused per query shape; see ir/compile-cache.ts.
@@ -72,8 +72,8 @@ export async function executePgSelect(
   // _distanceMeters in app.
   out = refineFallbackGeo(out, node, model);
 
-  if (node.projection?.counts?.length) {
-    liftRelationCounts(out, node.projection.counts);
+  if (hasRelationTotals(node.projection)) {
+    liftRelationCounts(out, node.projection);
   }
   if (node.hydration?.length) {
     const rest = liftJsonRelations(out, model, node.hydration);
@@ -135,7 +135,7 @@ function decodeJsonRow(model: ModelDef<any>, rel: RelationPlan, row: any): any {
   if (JSON_ORD_ALIAS in row) delete row[JSON_ORD_ALIAS];
   row = decodeWideIntegers(model, row);
   const n = rel.nested;
-  if (n?.projection?.counts?.length) liftRelationCounts([row], n.projection.counts);
+  if (hasRelationTotals(n?.projection)) liftRelationCounts([row], n!.projection);
   if (n?.hydration?.length) liftJsonRelations([row], model, n.hydration);
   return row;
 }

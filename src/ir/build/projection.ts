@@ -1,6 +1,9 @@
 import type { ModelDef } from '../../schema/types';
-import type { ProjectionPlan, RelationPlan, SelectNode, WhereTree } from '../types';
+import type { ProjectionPlan, RelationAggregate, RelationPlan, SelectNode, WhereTree } from '../types';
 import { buildWhereTree, unknownTargetError, type SchemaContext } from './where';
+import { buildOrderBy } from './orderby';
+
+const REL_AGG_BUCKETS = new Set(['_sum', '_avg', '_min', '_max']);
 
 // Build the projection + relation hydration plan from a caller's `select` /
 // `include` / `omit` args. Schema-side names; adapters map to columns/keys.
@@ -37,11 +40,16 @@ export function buildProjection(
     const hydration: RelationPlan[] = [];
     const counts: string[] = [];
     const countWhere: Record<string, WhereTree> = {};
+    const relAggs: RelationAggregate[] = [];
     for (const key of Object.keys(args.include)) {
       const v = args.include[key];
       if (v === false || v == null) continue;
       if (key === '_count') {
         collectCounts(model, v, counts, countWhere, schema);
+        continue;
+      }
+      if (REL_AGG_BUCKETS.has(key)) {
+        collectRelAggs(model, key as RelationAggregate['bucket'], v, relAggs, schema);
         continue;
       }
       const rel = relations[key];
@@ -52,8 +60,8 @@ export function buildProjection(
       ? Object.keys(args.omit).filter((k) => args.omit[k])
       : undefined;
     return {
-      projection: counts.length || omitFields?.length
-        ? { fields: [], omit: omitFields, counts, exclusive: false, ...withCountWhere(countWhere) }
+      projection: counts.length || omitFields?.length || relAggs.length
+        ? { fields: [], omit: omitFields, counts, exclusive: false, ...withCountWhere(countWhere), ...(relAggs.length ? { relAggs } : {}) }
         : undefined,
       hydration: hydration.length ? hydration : undefined,
     };
@@ -65,11 +73,16 @@ export function buildProjection(
     const hydration: RelationPlan[] = [];
     const counts: string[] = [];
     const countWhere: Record<string, WhereTree> = {};
+    const relAggs: RelationAggregate[] = [];
     for (const key of Object.keys(args.select)) {
       const v = args.select[key];
       if (v === false || v == null) continue;
       if (key === '_count') {
         collectCounts(model, v, counts, countWhere, schema);
+        continue;
+      }
+      if (REL_AGG_BUCKETS.has(key)) {
+        collectRelAggs(model, key as RelationAggregate['bucket'], v, relAggs, schema);
         continue;
       }
       const rel = relations[key];
@@ -81,7 +94,7 @@ export function buildProjection(
       fields.push(key);
     }
     return {
-      projection: { fields, counts, exclusive: true, ...withCountWhere(countWhere) },
+      projection: { fields, counts, exclusive: true, ...withCountWhere(countWhere), ...(relAggs.length ? { relAggs } : {}) },
       hydration: hydration.length ? hydration : undefined,
     };
   }
@@ -153,6 +166,60 @@ function collectCounts(
       if (tree) countWhere[name] = tree;
     }
     counts.push(name);
+  }
+}
+
+// `_avg: { select: { rating: { relation?: 'reviews', field: 'stars', where?,
+// orderBy?, take? } } }`. The name is the relation unless `relation` says
+// otherwise, so one relation can feed several aggregates.
+function collectRelAggs(
+  model: ModelDef<any>,
+  bucket: RelationAggregate['bucket'],
+  v: unknown,
+  out: RelationAggregate[],
+  schema?: SchemaContext,
+): void {
+  const err = (msg: string) => new Error(
+    `[forge] ${bucket} on '${model.collection}': ${msg}\n` +
+    `  Shape: ${bucket}: { select: { <name>: { relation?, field, where?, orderBy?, take? } } }`,
+  );
+  const sel = v && typeof v === 'object' ? (v as { select?: unknown }).select : undefined;
+  if (!sel || typeof sel !== 'object' || Object.keys(v as object).some((k) => k !== 'select')) {
+    throw err(`takes { select: { … } }, got ${JSON.stringify(v)}.`);
+  }
+  const relations = model.relations();
+  for (const [name, spec] of Object.entries(sel as Record<string, unknown>)) {
+    if (spec === false || spec == null) continue;
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw err(`${name} takes { field, … }, got ${JSON.stringify(spec)}.`);
+    const s = spec as { relation?: unknown; field?: unknown; where?: unknown; orderBy?: unknown; take?: unknown };
+    for (const k of Object.keys(s)) {
+      if (!['relation', 'field', 'where', 'orderBy', 'take'].includes(k)) throw err(`${name}: unknown option '${k}'.`);
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw err(`'${name}' must be letters, digits and _.`);
+    const relName = typeof s.relation === 'string' ? s.relation : name;
+    const rel = relations[relName];
+    if (!rel) throw err(`${name}: '${relName}' is not a relation. Relations: ${Object.keys(relations).join(', ') || '(none)'}.`);
+    if (rel.kind !== 'many') throw err(`${name}: '${relName}' is a to-one relation; aggregates run over a to-many relation.`);
+    const target = schema?.[rel.target];
+    if (schema && !target) throw unknownTargetError(model, relName, rel.target);
+    if (typeof s.field !== 'string') throw err(`${name} needs a field of '${rel.target}'.`);
+    if (target && target.fields[s.field] == null) throw err(`${name}: '${s.field}' is not a column of '${target.collection}'.`);
+    if (s.take !== undefined && (!Number.isInteger(s.take) || (s.take as number) < 1)) throw err(`${name}: take must be a positive integer.`);
+    if (s.take !== undefined && s.orderBy === undefined) throw err(`${name}: take needs an orderBy, or which rows count is up to the database.`);
+    const orderBy = s.orderBy === undefined ? undefined : buildOrderBy(s.orderBy, 'select');
+    for (const o of orderBy ?? []) {
+      if (target && target.fields[o.field] == null) throw err(`${name}: orderBy '${o.field}' is not a column of '${target.collection}'.`);
+    }
+    const agg: RelationAggregate = { bucket, name, relation: relName, field: s.field };
+    const kind = (target?.fields[s.field] as { kind?: string } | undefined)?.kind;
+    if (kind) agg.kind = kind;
+    if (s.where !== undefined && target) {
+      const w = buildWhereTree(target, s.where, schema);
+      if (w) agg.where = w;
+    }
+    if (orderBy?.length) agg.orderBy = orderBy;
+    if (s.take !== undefined) agg.take = s.take as number;
+    out.push(agg);
   }
 }
 

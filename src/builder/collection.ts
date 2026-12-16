@@ -1706,6 +1706,7 @@ export class CollectionWrapper<
       const kept = new Set(projection.fields);
       if (hydration) for (const h of hydration) kept.add(h.name);
       if (projection.counts.length) kept.add('_count');
+      for (const a of projection.relAggs ?? []) kept.add(a.bucket);
       const pruned: any = {};
       for (const k of Object.keys(rows[0])) if (kept.has(k)) pruned[k] = rows[0][k];
       return pruned;
@@ -1735,7 +1736,10 @@ export class CollectionWrapper<
   private _pruneToSelect(row: any, args: { select?: any; include?: any; omit?: any }): any {
     const { projection, hydration } = buildProjection(this.model, args, schema as any);
     if (!projection?.exclusive || !projection.fields.length) return row;
-    const kept = new Set([...projection.fields, ...(hydration ?? []).map((h) => h.name), ...(projection.counts.length ? ['_count'] : [])]);
+    const kept = new Set([
+      ...projection.fields, ...(hydration ?? []).map((h) => h.name),
+      ...(projection.counts.length ? ['_count'] : []), ...(projection.relAggs ?? []).map((a) => a.bucket),
+    ]);
     const pruned: any = {};
     for (const k of Object.keys(row)) if (kept.has(k)) pruned[k] = row[k];
     return pruned;

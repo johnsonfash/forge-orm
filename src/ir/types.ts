@@ -266,10 +266,27 @@ export interface ProjectionPlan {
   // `_count: { select: { posts: { where } } }`: the filter for a counted
   // relation, applied on top of its soft-delete scope.
   countWhere?: Record<string, WhereTree>;
+  // `_avg: { select: { rating: { relation: 'reviews', field: 'stars', … } } }`:
+  // one aggregate over a to-many relation per entry, as `row._avg.rating`.
+  relAggs?: RelationAggregate[];
   // True if caller used `select` (only listed fields). False if caller used
   // `include` (all scalars + listed relations) or neither (all scalars).
   exclusive: boolean;
 }
+
+export interface RelationAggregate {
+  bucket: '_sum' | '_avg' | '_min' | '_max';
+  name: string;                   // key on the result bucket
+  relation: string;               // to-many relation on the parent
+  field: string;                  // column of the related model
+  kind?: string;                  // its field kind, to decode MIN / MAX
+  where?: WhereTree;              // on the related model
+  orderBy?: OrderByEntry[];       // with take: which rows count
+  take?: number;                  // only the first `take` rows by orderBy
+}
+
+/** The SELECT alias a relation aggregate travels under. */
+export const REL_AGG_ALIAS_PREFIX = '__forge_agg_';
 
 export interface RelationPlan {
   name: string;                   // relation key on parent (e.g. 'profile')

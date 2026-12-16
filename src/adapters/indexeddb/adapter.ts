@@ -32,7 +32,7 @@ import {
   executeCount, executeDelete, executeGroupBy, executeInsert, executeSelect, executeUpdate,
 } from './execute';
 import { coerceInbound, decodeOutbound } from './coerce';
-import { hydrate, applyRelationCounts } from './hydration';
+import { hydrate, applyRelationAggs, applyRelationCounts } from './hydration';
 import { introspect } from './introspect';
 
 const CAPS: AdapterCapabilities = {
@@ -161,6 +161,7 @@ export class IndexeddbAdapter implements Adapter {
     if (!modelKey) return;
     if (node.hydration?.length) await hydrate(this.db, schema, modelKey, rows, node.hydration);
     if (node.projection?.counts?.length) await applyRelationCounts(this.db, schema, modelKey, rows, node.projection.counts, node.projection.countWhere);
+    if (node.projection?.relAggs?.length) await applyRelationAggs(this.db, schema, modelKey, rows, node.projection.relAggs);
   }
 
   // IDB txns auto-commit on task idle — a shared IDBTransaction can't span

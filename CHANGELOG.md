@@ -109,6 +109,22 @@ result type now follows the request: `by` keys with their column types (a
 for (`number` counts, `number | null` sums and averages, min / max in the
 column's type). Test: `groupby-types.typetest.ts`.
 
+**Added: sum / average / min / max over a relation.** Next to `_count` in
+`select` / `include`: `_avg: { select: { rating: { relation: 'ratings', field:
+'stars', where?, orderBy?, take? } } }` puts `row._avg.rating` on each parent.
+`orderBy` + `take` limit it to the first N related rows ("average of the
+latest 500 ratings"). Null when there are no related rows. SQL: a correlated
+subquery (a derived table with LIMIT / TOP for take; MySQL 8.0.14+, not
+MariaDB); MongoDB: a `$group` per aggregate (`$topN` for take, 5.2+);
+IndexedDB in JS. Works in nested includes. Tests:
+`relation-aggregates.spec.ts` (SQLite, IndexedDB, MongoDB, Postgres, PGlite,
+MySQL, DuckDB; SQL Server by its SQL text), `relation-aggregates.typetest.ts`.
+
+**Fixed: IndexedDB ignored the options of an included relation.**
+`include: { posts: { orderBy, take, skip, select, include: { _count } } }`
+returned every related row, unsorted, with every column. They are applied
+now, as on the other databases.
+
 **Changed: aggregate values are numbers everywhere.** Counts, sums and
 averages come back as JavaScript numbers on every database, and min / max of
 a number column too. MySQL returned DECIMAL sums and averages as strings,

@@ -22,14 +22,8 @@ export interface GroupRowOptions {
 
 export function groupRowShaper(node: GroupByNode, opts: GroupRowOptions = {}): (row: any) => any {
   const keys = groupKeys(node);
-  const numericKinds = new Set(['int', 'float', 'decimal']);
   const kindOf = (f: string) => (opts.model?.fields[f] as { kind?: string } | undefined)?.kind;
-  const aggs = groupAggs(node).map((e) => ({
-    ...e,
-    col: `__agg_${e.bucket.slice(1)}_${e.alias}`,
-    numeric: (e.bucket !== '_min' && e.bucket !== '_max') || numericKinds.has(kindOf(e.field) ?? ''),
-    date: (e.bucket === '_min' || e.bucket === '_max') && kindOf(e.field) === 'dateTime',
-  }));
+  const aggs = groupAggs(node).map((e) => ({ ...e, col: `__agg_${e.bucket.slice(1)}_${e.alias}`, kind: kindOf(e.field) }));
   return (row) => {
     const src = opts.keysOf ? opts.keysOf(row) ?? {} : row;
     const out: any = {};
@@ -41,14 +35,26 @@ export function groupRowShaper(node: GroupByNode, opts: GroupRowOptions = {}): (
       out[k.as] = v === undefined ? null : v;
     }
     for (const e of aggs) {
-      let v = row[e.col];
-      if (e.date && v != null) v = toDate(v);
-      else if (e.numeric && typeof v === 'bigint') v = Number.isSafeInteger(Number(v)) ? Number(v) : v;
-      else if (e.numeric && typeof v === 'string' && /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(v)) v = Number(v);
-      (out[e.bucket] ??= {})[e.alias] = v === undefined ? null : v;
+      (out[e.bucket] ??= {})[e.alias] = aggValue(e.bucket, e.kind, row[e.col]);
     }
     return out;
   };
+}
+
+const NUMERIC_KINDS = new Set(['int', 'float', 'decimal']);
+
+/**
+ * An aggregate value as the caller should see it: counts, sums and averages
+ * (and MIN / MAX of a number column) as numbers, MIN / MAX of a date as a Date.
+ */
+export function aggValue(bucket: string, kind: string | undefined, v: unknown): unknown {
+  if (v === undefined || v === null) return null;
+  const minMax = bucket === '_min' || bucket === '_max';
+  if (minMax && kind === 'dateTime') return toDate(v);
+  if (minMax && !NUMERIC_KINDS.has(kind ?? '')) return v;
+  if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : v;
+  if (typeof v === 'string' && /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(v)) return Number(v);
+  return v;
 }
 
 function toDate(v: unknown): unknown {

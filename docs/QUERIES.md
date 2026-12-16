@@ -929,6 +929,18 @@ await db.user.findMany({
 The `_count` value here is "published posts per user", not "all
 posts per user".
 
+`_sum`, `_avg`, `_min` and `_max` work the same way over a to-many
+relation, with an optional `where`, and `orderBy` + `take` for "the
+latest N":
+
+```ts
+await db.driver.findMany({
+  select: { id: true, _avg: { select: { recent: { relation: 'ratings', field: 'stars', orderBy: { createdAt: 'desc' }, take: 500 } } } },
+});
+```
+
+See [AGGREGATIONS.md](./AGGREGATIONS.md#sum--average--min--max-over-a-relation).
+
 ---
 
 ## Aggregates — `_avg`, `_sum`, `_min`, `_max`

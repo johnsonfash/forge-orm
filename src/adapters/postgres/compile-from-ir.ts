@@ -10,7 +10,8 @@ import type {
   UpdateNode,
   WhereTree,
 } from '../../ir/types';
-import { COUNT_ALIAS_PREFIX, CREATED_FLAG, JSON_ORD_ALIAS, JSON_REL_ALIAS_PREFIX, PARTITION_ROW_ALIAS } from '../../ir/types';
+import { COUNT_ALIAS_PREFIX, CREATED_FLAG, JSON_ORD_ALIAS, JSON_REL_ALIAS_PREFIX, PARTITION_ROW_ALIAS, REL_AGG_ALIAS_PREFIX } from '../../ir/types';
+import type { RelationAggregate } from '../../ir/types';
 import type { RelationPlan } from '../../ir/types';
 import type { SQLArtifact } from '../../compile';
 import type { FieldDef, ModelDef } from '../../schema/types';
@@ -531,17 +532,21 @@ function compileRelationFilter(
 // parent's own SELECT: one round trip instead of one grouped query per
 // relation. Soft-deleted children are excluded so the count agrees with what
 // `include` hands back.
-function compileRelationCountCols(ctx: CompileCtx, counts: string[] | undefined, countWhere?: Record<string, WhereTree>): string {
-  return relationCountExprs(ctx, counts, countWhere)
+function compileRelationCountCols(ctx: CompileCtx, p: ProjectionPlan | undefined): string {
+  return relationCountExprs(ctx, p)
     .map(([key, expr]) => `${expr} AS ${ctx.d.quoteIdent(key)}`)
     .join(', ');
 }
 
-// `[alias, (SELECT COUNT(*) …)]` per counted relation.
-function relationCountExprs(ctx: CompileCtx, counts: string[] | undefined, countWhere?: Record<string, WhereTree>): Array<[string, string]> {
-  if (!counts?.length) return [];
-  const relations = ctx.model.relations();
+// `[alias, (SELECT COUNT(*) …)]` per counted relation, then
+// `[alias, (SELECT AVG(…) …)]` per relation aggregate.
+function relationCountExprs(ctx: CompileCtx, p: ProjectionPlan | undefined): Array<[string, string]> {
+  const counts = p?.counts;
+  const countWhere = p?.countWhere;
   const out: Array<[string, string]> = [];
+  for (const a of p?.relAggs ?? []) out.push([`${REL_AGG_ALIAS_PREFIX}${a.bucket.slice(1)}_${a.name}`, relationAggExpr(ctx, a)]);
+  if (!counts?.length) return out;
+  const relations = ctx.model.relations();
   for (const relName of counts) {
     const rel = relations[relName];
     if (!rel) throw new Error(`[forge] _count: '${ctx.model.collection}' has no relation '${relName}'.`);
@@ -562,6 +567,41 @@ function relationCountExprs(ctx: CompileCtx, counts: string[] | undefined, count
     out.push([COUNT_ALIAS_PREFIX + relName, `(SELECT COUNT(*) FROM ${ctx.d.quoteIdent(target.collection)} ${alias} WHERE ${where}${filter ? ` AND ${filter}` : ''})`]);
   }
   return out;
+}
+
+// (SELECT AVG(c1."stars") FROM "reviews" c1 WHERE c1."productId" = "products"."id" AND …)
+// With take, over the first N rows by orderBy:
+// (SELECT AVG(t."v") FROM (SELECT c1."stars" AS "v" FROM … ORDER BY … LIMIT 500) t)
+function relationAggExpr(ctx: CompileCtx, a: RelationAggregate): string {
+  const d = ctx.d;
+  const rel = ctx.model.relations()[a.relation];
+  if (!rel) throw new Error(`[forge] ${a.bucket}: '${ctx.model.collection}' has no relation '${a.relation}'.`);
+  const target = ctx.schemaOverride?.[rel.target] ?? ((schema as any)[rel.target] as ModelDef<any> | undefined);
+  if (!target) throw unknownTargetError(ctx.model, a.relation, rel.target);
+  ctx.aliasCount.n += 1;
+  const alias = d.quoteIdent(`c${ctx.aliasCount.n}`);
+  const sd = softDeleteField(target);
+  const filter = a.where
+    ? compileWhereNode({ d, model: target, table: alias, params: ctx.params, aliasCount: ctx.aliasCount, schemaOverride: ctx.schemaOverride }, a.where)
+    : '';
+  const where =
+    joinEq(d, `${alias}.${d.quoteIdent(rel.on)}`, target.fields[rel.on], `${ctx.table}.${d.quoteIdent(rel.refs)}`, ctx.model.fields[rel.refs]) +
+    (sd ? ` AND ${alias}.${d.quoteIdent(sd)} IS NULL` : '') +
+    (filter ? ` AND ${filter}` : '');
+  const fn = ({ _sum: 'SUM', _avg: 'AVG', _min: 'MIN', _max: 'MAX' } as const)[a.bucket];
+  const col = `${alias}.${d.quoteIdent(a.field)}`;
+  // AVG of an integer column is an integer on SQL Server and SQLite keeps it exact; make it a real average.
+  const arg = (v: string) => (a.bucket === '_avg' && d.name === 'mssql' ? `CAST(${v} AS FLOAT)` : v);
+  const from = `${d.quoteIdent(target.collection)} ${alias} WHERE ${where}`;
+  if (a.take == null) return `(SELECT ${fn}(${arg(col)}) FROM ${from})`;
+  const order = (a.orderBy ?? []).map((o) => d.orderClause(`${alias}.${d.quoteIdent(o.field)}`, o.direction, o.nulls)).join(', ');
+  const take = Number(a.take);
+  const inner = d.name === 'mssql'
+    ? `SELECT TOP (${take}) ${col} AS ${d.quoteIdent('v')} FROM ${from} ORDER BY ${order}`
+    : `SELECT ${col} AS ${d.quoteIdent('v')} FROM ${from} ORDER BY ${order} LIMIT ${take}`;
+  ctx.aliasCount.n += 1;
+  const t = d.quoteIdent(`t${ctx.aliasCount.n}`);
+  return `(SELECT ${fn}(${arg(`${t}.${d.quoteIdent('v')}`)}) FROM (${inner}) ${t})`;
 }
 
 // ─── MySQL: a relation as JSON in the parent's SELECT ───────────────────────
@@ -623,7 +663,7 @@ function compileMysqlJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
   const sub: CompileCtx = { ...ctx, model: target, table: alias };
 
   const pairs: Array<[string, string]> = selectedFields(target, n.projection).map((f) => [f, `${alias}.${d.quoteIdent(f)}`]);
-  pairs.push(...relationCountExprs(sub, n.projection?.counts, n.projection?.countWhere));
+  pairs.push(...relationCountExprs(sub, n.projection));
   for (const h of n.hydration ?? []) pairs.push([JSON_REL_ALIAS_PREFIX + h.name, compileMysqlJsonRelation(sub, h)]);
 
   const owning = rel.kind === 'one' && ctx.model.fields[rel.on] != null;
@@ -835,7 +875,7 @@ function compileJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
   const sub: CompileCtx = { ...ctx, model: target, table: alias };
 
   const parts = selectedFields(target, n.projection).map((f) => jsonColumnExpr(d, alias, f, target.fields[f] as FieldDef));
-  const counts = compileRelationCountCols(sub, n.projection?.counts, n.projection?.countWhere);
+  const counts = compileRelationCountCols(sub, n.projection);
   if (counts) parts.push(counts);
   const nestedRels = compileJsonRelationCols(sub, n.hydration);
   if (nestedRels) parts.push(nestedRels);
@@ -1008,7 +1048,7 @@ export function compileSelect(
   };
 
   let cols = compileProjectionCols(dialect, table, m, node.projection);
-  const counts = compileRelationCountCols(ctx, node.projection?.counts, node.projection?.countWhere);
+  const counts = compileRelationCountCols(ctx, node.projection);
   if (counts) cols = `${cols}, ${counts}`;
   const rels = compileJsonRelationCols(ctx, node.hydration);
   if (rels) cols = `${cols}, ${rels}`;

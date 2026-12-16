@@ -458,7 +458,7 @@ export function worthCaching(node: any, inlineIncludes = false): boolean {
   // A bulk insert is rarely repeated row for row, and its shape is as long as its data.
   if (node.kind === 'insert') return node.rows.length <= 50;
   if (node.kind === 'select') {
-    return !!(node.projection?.counts?.length
+    return !!(node.projection?.counts?.length || node.projection?.relAggs?.length
       || (inlineIncludes && node.hydration?.some((r: { json?: boolean }) => r.json !== false)));
   }
   return node.kind !== 'count' && node.kind !== 'delete';

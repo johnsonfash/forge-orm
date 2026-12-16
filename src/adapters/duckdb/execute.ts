@@ -28,7 +28,7 @@ import { decodeWideIntegerRows, decodeWideIntegers } from '../shared/wide-int';
 import { decodeJsonColumns } from '../shared/json-columns';
 import type { DuckdbQueryable } from './driver';
 import type { Dialect } from '../postgres/dialect';
-import { distinctIsExact, hydrateManyRelation, hydrateOneRelation, liftRelationCounts, type WindowedPaging } from '../../ir/hydrate-many';
+import { distinctIsExact, hydrateManyRelation, hydrateOneRelation, liftRelationCounts, hasRelationTotals, type WindowedPaging } from '../../ir/hydrate-many';
 import { refineFallbackGeo } from '../shared/haversine';
 
 // Compiled SQL is reused per query shape; see ir/compile-cache.ts.
@@ -65,8 +65,8 @@ export async function executeDuckdbSelect(
   // Fallback geoPoint refinement — exact-circle + sort post-process.
   out = refineFallbackGeo(out, node, model);
 
-  if (node.projection?.counts?.length) {
-    liftRelationCounts(out, node.projection.counts);
+  if (hasRelationTotals(node.projection)) {
+    liftRelationCounts(out, node.projection);
   }
   if (node.hydration?.length) {
     await hydrate(exec, out, model, node.hydration);

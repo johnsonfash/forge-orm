@@ -1,5 +1,6 @@
 import type { ProjectionPlan, RelationPlan, SelectNode, WhereTree } from './types';
-import { COUNT_ALIAS_PREFIX, PARTITION_ROW_ALIAS } from './types';
+import { COUNT_ALIAS_PREFIX, PARTITION_ROW_ALIAS, REL_AGG_ALIAS_PREFIX } from './types';
+import { aggValue } from './group-rows';
 import type { ModelDef } from '../schema/types';
 import { schema } from '../schema';
 
@@ -186,7 +187,7 @@ export function withJoinKeys(node: SelectNode, matchField?: string): { node: Sel
   for (const h of node.hydration ?? []) {
     need.add(h.kind === 'one' && model?.fields?.[h.on] != null ? h.on : h.refs);
   }
-  for (const c of p.counts ?? []) {
+  for (const c of [...(p.counts ?? []), ...(p.relAggs ?? []).map((a) => a.relation)]) {
     const r = model?.relations?.()[c];
     if (r) need.add(r.refs);
   }
@@ -286,17 +287,32 @@ export async function hydrateOneRelation(opts: HydrateOneOpts): Promise<void> {
  * `_count` into the row's `_count` object. A relation the compiler could not
  * resolve has no column and is left unset, as before.
  */
-export function liftRelationCounts(rows: Record<string, any>[], counts: string[]): void {
+export function liftRelationCounts(rows: Record<string, any>[], p: ProjectionPlan | undefined): void {
+  const counts = p?.counts ?? [];
+  const aggs = p?.relAggs ?? [];
   for (const r of rows) {
-    const out: Record<string, number> = r._count ?? {};
-    for (const name of counts) {
-      const key = COUNT_ALIAS_PREFIX + name;
+    if (counts.length) {
+      const out: Record<string, number> = r._count ?? {};
+      for (const name of counts) {
+        const key = COUNT_ALIAS_PREFIX + name;
+        if (!(key in r)) continue;
+        out[name] = r[key] == null ? 0 : Number(r[key]);
+        delete r[key];
+      }
+      r._count = out;
+    }
+    for (const a of aggs) {
+      const key = `${REL_AGG_ALIAS_PREFIX}${a.bucket.slice(1)}_${a.name}`;
       if (!(key in r)) continue;
-      out[name] = r[key] == null ? 0 : Number(r[key]);
+      (r[a.bucket] ??= {})[a.name] = aggValue(a.bucket, a.kind, r[key]);
       delete r[key];
     }
-    r._count = out;
   }
+}
+
+/** Whether a projection asks for relation counts or relation aggregates. */
+export function hasRelationTotals(p: ProjectionPlan | undefined): boolean {
+  return !!(p?.counts?.length || p?.relAggs?.length);
 }
 
 /**
@@ -306,6 +322,6 @@ export function liftRelationCounts(rows: Record<string, any>[], counts: string[]
  */
 export function distinctIsExact(node: SelectNode): boolean {
   const p = node.projection;
-  if (!node.distinct?.length || !p?.exclusive || !p.fields.length || node.hydration?.length || p.counts?.length) return false;
+  if (!node.distinct?.length || !p?.exclusive || !p.fields.length || node.hydration?.length || hasRelationTotals(p)) return false;
   return p.fields.length === node.distinct.length && node.distinct.every((f) => p.fields.includes(f));
 }

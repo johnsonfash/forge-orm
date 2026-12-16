@@ -6,6 +6,7 @@ import type {
   DeleteNode,
   GroupByNode,
   InsertNode,
+  RelationAggregate,
   RelationPlan,
   SelectNode,
   UpdateNode,
@@ -129,7 +130,7 @@ export async function executeSelect(
 const DISTINCT_VALUE_KINDS = new Set(['id', 'objectId', 'string', 'text', 'int', 'float', 'enum', 'bool', 'dateTime', 'uuid']);
 function distinctValuesOnly(node: SelectNode, model: ModelDef<any>): boolean {
   if (node.distinct?.length !== 1 || node.limit != null || node.offset != null || node.cursor) return false;
-  if (node.hydration?.length || node.projection?.counts?.length || node.partitionBy || hasRelationFilter(node.where)) return false;
+  if (node.hydration?.length || node.projection?.counts?.length || node.projection?.relAggs?.length || node.partitionBy || hasRelationFilter(node.where)) return false;
   const f = node.distinct[0];
   const p = node.projection;
   if (!p?.exclusive || p.fields.length !== 1 || p.fields[0] !== f) return false;
@@ -541,6 +542,7 @@ async function applyProjectionAndHydration(
   if (node.projection?.counts?.length) {
     await applyRelationCounts(rows, model, node.projection.counts, opts, node.projection.countWhere);
   }
+  if (node.projection?.relAggs?.length) await applyRelationAggs(rows, model, node.projection.relAggs, opts);
   if (node.hydration?.length) {
     await hydrate(rows, model, node.hydration, opts);
   }
@@ -900,6 +902,46 @@ async function applyRelationCounts(
     const byFk = new Map<string, number>();
     for (const g of grouped) byFk.set(stringKey(g._id), g.c);
     for (const row of rows) row._count[relName] = byFk.get(stringKey(row[rel.refs])) ?? 0;
+  }
+}
+
+// `_avg: { select: { rating: { relation, field, where, orderBy, take } } }`:
+// one $group per aggregate over the children of every parent in the page.
+// With take, `$topN` keeps the first N per parent by orderBy (MongoDB 5.2+).
+async function applyRelationAggs(rows: any[], parentModel: ModelDef<any>, aggs: RelationAggregate[], opts: ExecOpts): Promise<void> {
+  const relMap = parentModel.relations();
+  for (const a of aggs) {
+    const rel = relMap[a.relation];
+    if (!rel) throw new Error(`[forge] ${a.bucket}: '${parentModel.collection}' has no relation '${a.relation}'.`);
+    const targetModel = (schema as any)[rel.target] as ModelDef<any> | undefined;
+    if (!targetModel) throw unknownTargetError(parentModel, a.relation, rel.target);
+    const refs = unique(rows.map((r) => r[rel.refs]).filter(notNull));
+    const fkDef = getFieldDef(targetModel, rel.on) ?? targetModel.fields[rel.on] ?? ({ kind: 'objectId' } as any);
+    const byFk = new Map<string, unknown>();
+    if (refs.length) {
+      const sd = softDeleteField(targetModel);
+      const match: Record<string, unknown> = { [appKeyToDbKey(rel.on)]: { $in: refs.map((v) => coerceFieldValue(fkDef, v)) } };
+      if (sd) match[appKeyToDbKey(sd)] = null;
+      let filter = a.where;
+      if (filter && hasRelationFilter(filter)) filter = await resolveRelationFilters(targetModel, filter, opts);
+      const op = ({ _sum: '$sum', _avg: '$avg', _min: '$min', _max: '$max' } as const)[a.bucket];
+      const field = `$${appKeyToDbKey(a.field)}`;
+      const stages: any[] = [...compileMatchStages(targetModel, filter, match).stages];
+      if (a.take == null) {
+        stages.push({ $group: { _id: `$${appKeyToDbKey(rel.on)}`, v: { [op]: field }, n: { $sum: { $cond: [{ $gt: [field, null] }, 1, 0] } } } });
+      } else {
+        const sortBy = Object.fromEntries((a.orderBy ?? []).map((o) => [appKeyToDbKey(o.field), o.direction === 'desc' ? -1 : 1]));
+        stages.push(
+          { $group: { _id: `$${appKeyToDbKey(rel.on)}`, vals: { $topN: { n: a.take, sortBy, output: field } } } },
+          { $project: { v: { [op]: '$vals' }, n: { $size: { $filter: { input: '$vals', cond: { $gt: ['$$this', null] } } } } } },
+        );
+      }
+      const grouped = await mongoDb(opts).collection(targetModel.collection)
+        .aggregate(stages, opts.session ? { session: opts.session } : undefined).toArray();
+      // A sum over no values is null here as on SQL, not $sum's 0.
+      for (const g of grouped) byFk.set(stringKey(g._id), g.n ? g.v : null);
+    }
+    for (const row of rows) (row[a.bucket] ??= {})[a.name] = byFk.get(stringKey(row[rel.refs])) ?? null;
   }
 }
 

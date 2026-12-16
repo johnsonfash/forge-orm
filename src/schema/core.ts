@@ -817,7 +817,7 @@ export type IncludeInputFor<
       _count?:
         | boolean
         | { select: { [K in RelKeys<R>]?: boolean | { where?: any } } };
-    };
+    } & RelAggInputs<R>;
 
 // SelectInputFor — boolean toggles on scalar fields + nested resolution on
 // relations.
@@ -845,7 +845,34 @@ export type SelectInputFor<
       _count?:
         | boolean
         | { select: { [K in RelKeys<R>]?: boolean | { where?: any } } };
-    };
+    } & RelAggInputs<R>;
+
+// `_avg: { select: { rating: { relation?: 'reviews', field: 'stars', where?,
+// orderBy?, take? } } }` — an aggregate over a to-many relation per row.
+type RelAggSpec<R> = { relation?: RelKeys<R>; field: string; where?: any; orderBy?: any; take?: number };
+type RelAggInput<R> = { select: { [name: string]: RelAggSpec<R> | false | undefined } };
+type RelAggInputs<R> = { _sum?: RelAggInput<R>; _avg?: RelAggInput<R>; _min?: RelAggInput<R>; _max?: RelAggInput<R> };
+type RelAggBucket = '_sum' | '_avg' | '_min' | '_max';
+
+type RelAggTargetVal<R, Schema, N, S> =
+  (S extends { relation: infer X } ? X : N) extends infer RN
+    ? RN extends keyof R
+      ? R[RN] extends { target: infer T }
+        ? T extends keyof Schema
+          ? Schema[T] extends TypedModel<infer TF, any>
+            ? S extends { field: infer FF }
+              ? FF extends keyof TF ? _Val<TF[FF]> | null : unknown
+              : unknown
+            : unknown
+          : unknown
+        : unknown
+      : unknown
+    : unknown;
+
+type ResolveRelAgg<B, Arg, R, Schema> = Arg extends { select: infer Sel }
+  ? { [N in keyof Sel as Sel[N] extends false | undefined ? never : N]:
+      B extends '_sum' | '_avg' ? number | null : RelAggTargetVal<R, Schema, N, Sel[N]> }
+  : never;
 
 // Loose fallback for over-depth relation args — accepts anything.
 type LooseRelationArgs = {
@@ -905,10 +932,12 @@ type ResolveSelect<
     ? never
     : K extends keyof F | keyof R
       ? K
-      : K extends '_count'
-        ? '_count'
+      : K extends '_count' | RelAggBucket
+        ? K
         : never]: K extends '_count'
     ? ResolveCount<R, S[K]>
+    : K extends RelAggBucket
+    ? ResolveRelAgg<K, S[K], R, Schema>
     : K extends keyof F
       ? F[K] extends Field<infer T, any>
         ? T
@@ -931,10 +960,12 @@ type ResolveInclude<
     ? never
     : K extends keyof R
       ? K
-      : K extends '_count'
-        ? '_count'
+      : K extends '_count' | RelAggBucket
+        ? K
         : never]: K extends '_count'
     ? ResolveCount<R, I[K]>
+    : K extends RelAggBucket
+    ? ResolveRelAgg<K, I[K], R, Schema>
     : K extends keyof R & string
       ? ResolveRelationField<R[K], I[K], Schema, Depth>
       : never;

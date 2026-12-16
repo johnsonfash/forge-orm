@@ -27,7 +27,7 @@ import type { ExecOpts } from '../types';
 import { planSelect, primaryKeyField } from './planner';
 import { compilePredicate } from './predicate';
 import { cursorScan } from './cursor-scan';
-import { hydrate, applyRelationCounts } from './hydration';
+import { hydrate, applyRelationAggs, applyRelationCounts } from './hydration';
 import { coerceInbound, stampUpdatedAt } from './coerce';
 import { vectorDistance, type VectorMetric } from './vector';
 import { haversineMeters, pointInMultiPolygon, type MultiPolygon, type Point } from './geo';
@@ -196,6 +196,7 @@ export async function executeSelect(
     // Hydrate relations declared on the SelectNode.
     if (node.hydration?.length) rows = await hydrate(db, schema, node.model, rows, node.hydration);
     if (node.projection?.counts?.length) await applyRelationCounts(db, schema, node.model, rows, node.projection.counts, node.projection.countWhere);
+    if (node.projection?.relAggs?.length) await applyRelationAggs(db, schema, node.model, rows, node.projection.relAggs);
 
     // Apply select/omit projection.
     if (node.projection) rows = rows.map((r) => project(r, node.projection!, node.hydration));
@@ -214,6 +215,7 @@ function project(
     for (const f of plan.fields) out[f] = row[f];
     for (const rel of hydration ?? []) out[rel.name] = row[rel.name];
     if (plan.counts.length && row._count !== undefined) out._count = row._count;
+    for (const a of plan.relAggs ?? []) out[a.bucket] = row[a.bucket];
     return out;
   }
   if (plan.omit && plan.omit.length) {
