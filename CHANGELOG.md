@@ -170,6 +170,12 @@ the SQL constraints reported). *Breaking (MongoDB especially):* writes that
 relied on loose values, or that omit a required field without a default,
 now throw. Tests: `write-value-checks.spec.ts`.
 
+**Fixed: leaving a MySQL `findManyStream` early hung the pool.** A `break`
+out of the loop released the connection with rows still in flight; the next
+query on it never returned, so after as many early exits as the pool had
+connections every query hung. The connection is now destroyed instead (the
+pool opens a new one). Tests: `mysql-stream-break.spec.ts`.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and

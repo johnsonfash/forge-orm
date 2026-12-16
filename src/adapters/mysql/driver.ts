@@ -94,18 +94,27 @@ export function mysql2Driver(pool: any): MysqlDriver {
         releaseOrDestroy(conn, broken);
       }
     },
+    // A stream the caller leaves early (break / return / throw) still has
+    // rows in flight on its connection. Released like that, the connection
+    // went back to the pool mid-result and the next query on it waited
+    // forever — with a pool of one, every later query hung. It is destroyed
+    // instead (the pool opens a fresh one); a stream read to the end is
+    // released as usual.
     stream: async function* (sql, params) {
       const conn = await pool.getConnection();
+      let done = false;
       try {
         const raw = (conn as any).connection ?? conn;
         const s: any = raw.query({ ...exact(sql, params), values: params }).stream({ highWaterMark: 200 });
         for await (const row of s) yield row;
+        done = true;
       } finally {
-        if (typeof (conn as any).release === 'function') (conn as any).release();
+        releaseOrDestroy(conn, !done);
       }
     },
     streamBatches: async function* (sql, params, size) {
       const conn = await pool.getConnection();
+      let done = false;
       try {
         const raw = (conn as any).connection ?? conn;
         const s: any = raw.query({ ...exact(sql, params), values: params }).stream({ highWaterMark: size });
@@ -128,11 +137,11 @@ export function mysql2Driver(pool: any): MysqlDriver {
             if (!ended) s.resume();
             continue;
           }
-          if (ended) return;
+          if (ended) { done = true; return; }
           await new Promise<void>((r) => { wake = r; });
         }
       } finally {
-        if (typeof (conn as any).release === 'function') (conn as any).release();
+        releaseOrDestroy(conn, !done);
       }
     },
     reserve: async () => {
