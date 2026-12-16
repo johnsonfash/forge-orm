@@ -122,8 +122,8 @@ don't. The subquery-then-count form is portable everywhere.
 
 ### `_count` on a relation — per-row cardinality
 
-`_count` is the only synthetic-field surface forge exposes on a read.
-It drops a cardinality alongside each row.
+`_count` drops a cardinality alongside each row (`_sum` / `_avg` /
+`_min` / `_max` over a relation are [below](#sum--average--min--max-over-a-relation)).
 
 ```ts
 await db.user.findMany({
@@ -132,18 +132,36 @@ await db.user.findMany({
 // → user[0]._count = { posts: 5, comments: 12 }
 ```
 
-Per relation, that is **one extra query**, batched across every parent —
-`SELECT "author_id" AS fk, COUNT(*) AS c FROM "post" WHERE "author_id" =
-ANY($1) GROUP BY "author_id"` on Postgres (`IN (?, …)` where `ANY` is not
-available), `$match` + `$group` on Mongo — stamped onto
-`row._count` afterwards. (Not a correlated subquery in the SELECT list,
-and not a `$lookup` + `$size`; earlier revisions of this page said
-otherwise.) It wants an index on the relation's foreign-key column —
-an `indexes: [{ keys: { author_id: 1 } }]` entry on the model, or `author_id`
-as the leading column of a compound index. Without one,
-each counted relation is a sequential scan of the child table and the
-query collapses past a few thousand parents. See
-[N+1](./N-PLUS-ONE.md).
+How it runs depends on the database:
+
+- **SQL (Postgres, MySQL, SQLite, DuckDB, SQL Server):** no extra
+  query. Each counted relation is a correlated subquery in the parent's
+  own SELECT, so the whole read is **one statement**:
+
+  ```sql
+  SELECT "users"."id", …,
+         (SELECT COUNT(*) FROM "posts" "c1"
+           WHERE "c1"."author_id" = "users"."id") AS "__forge_count_posts"
+  FROM "users"
+  ```
+
+  forge lifts the `__forge_count_<relation>` columns into `row._count`.
+  (Earlier revisions of this page described an extra batched
+  `GROUP BY` query per relation; that is not what the compiler emits.)
+- **MongoDB:** the parent `find`, then **one extra `aggregate` per
+  counted relation**, batched across every parent — `$match` on the
+  foreign key `$in` the parents' keys (plus the count's `where`), then
+  `$group` by the foreign key. Not a `$lookup` + `$size`.
+- **IndexedDB:** the children of every parent are read through the
+  foreign-key index, once per counted relation, and counted in
+  JavaScript.
+
+Either way it wants an index on the relation's foreign-key column — an
+`indexes: [{ keys: { author_id: 1 } }]` entry on the model, or
+`author_id` as the leading column of a compound index. Without one, the
+SQL subquery scans the child table once per parent row (and the MongoDB
+`$match` scans the collection), and the query collapses past a few
+thousand parents. See [N+1](./N-PLUS-ONE.md).
 
 Since 2.19.0 the count excludes soft-deleted children, so it agrees with
 what `include` returns for the same relation.
@@ -160,9 +178,9 @@ await db.user.findMany({
 ```
 
 The filter is any `where` on the child model, relation filters
-included. SQL adds it to the correlated `COUNT(*)` subquery; MongoDB to
-the `$match` before its `$group`; IndexedDB applies it to the fetched
-children. `include: { _count: true }` counts every to-many relation.
+included. SQL adds it to the correlated `COUNT(*)` subquery (still one
+statement); MongoDB to the `$match` before its `$group`; IndexedDB
+applies it to the fetched children. `include: { _count: true }` counts every to-many relation.
 Anything else under `_count` (an unknown relation, `{ take }`, a
 missing `select`) throws instead of being dropped.
 

@@ -1036,27 +1036,19 @@ Since 2.19.0 the count **excludes soft-deleted children**, so
 `_count.posts` and `include: { posts: true }.length` agree; before, they
 did not (7 against 5).
 
-**A filter inside `_count` is not supported, and is silently ignored:**
+**A `where` inside `_count` filters the count** (since 3.0.0; before
+that it was silently ignored):
 
 ```ts
-// The `where` is DROPPED — this counts every post, not the published ones.
+// Published posts per user — still one statement on SQL.
 await db.user.findMany({
   include: { _count: { select: { posts: { where: { status: 'PUBLISHED' } } } } },
 });
 ```
 
-The IR carries relation counts as a list of relation names and nothing
-else, so anything you nest under one is discarded when the query is
-built. Earlier revisions of this page documented the filtered form as
-working. It does not. Count it with a second query instead:
-
-```ts
-const published = await db.post.groupBy({
-  by: ['author_id'],
-  where: { author_id: { in: users.map(u => u.id) }, status: 'PUBLISHED' },
-  _count: { _all: true },
-});
-```
+SQL adds the filter to the correlated `COUNT(*)` subquery; MongoDB to the
+`$match` before its `$group`. See
+[AGGREGATIONS](./AGGREGATIONS.md#_count-on-a-relation--per-row-cardinality).
 
 ### Filtering on `_count` — refused, with the alternative in the message
 

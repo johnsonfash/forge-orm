@@ -638,8 +638,11 @@ await db.user.findMany({
 // → user._count = { posts: 5, comments: 12 }
 ```
 
-`_count` is the only synthetic-field surface forge exposes today —
-sums and averages of related-row columns go through `aggregate`.
+On SQL databases each counted relation is a correlated `COUNT(*)`
+subquery in the same SELECT (one statement); MongoDB runs one batched
+`aggregate` per relation. Sums, averages, minimums and maximums over a
+relation use `_sum` / `_avg` / `_min` / `_max` the same way — see
+[AGGREGATIONS](./AGGREGATIONS.md#sum--average--min--max-over-a-relation).
 
 ### `omit`
 
