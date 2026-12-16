@@ -154,15 +154,21 @@ export const f = {
 
   // Exact numeric. JS type is `string` to avoid float-precision loss (e.g.
   // money). PG numeric(p,s) / MySQL DECIMAL(p,s) / SQLite NUMERIC / Mongo Decimal128.
-  decimal: (opts: { precision?: number; scale?: number } = {}) =>
-    new Field<string, 'decimal'>({
+  decimal: (opts: { precision?: number; scale?: number } = {}) => {
+    // A scale on its own was dropped on every SQL database (the column got
+    // the dialect's default, MySQL's rounding to whole numbers).
+    if (opts.scale != null && opts.precision == null) {
+      throw new Error('[forge] f.decimal({ scale }) needs a precision too: f.decimal({ precision, scale }).');
+    }
+    return new Field<string, 'decimal'>({
       kind: 'decimal',
       optional: false,
       unique: false,
       updatedAt: false,
       precision: opts.precision,
       scale: opts.scale,
-    }),
+    });
+  },
 
   // UUID. JS type `string`. Pass `{ default: 'gen_random_uuid' }` to emit a
   // DB-side default (PG gen_random_uuid(), MySQL UUID()).

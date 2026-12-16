@@ -73,7 +73,7 @@ export const MssqlDialect: Dialect = {
       case 'float':      return 'FLOAT';
       case 'decimal':    return field.precision != null
                            ? `DECIMAL(${field.precision}${field.scale != null ? `,${field.scale}` : ''})`
-                           : 'DECIMAL';
+                           : 'DECIMAL(32,16)';   // Prisma's default; bare DECIMAL is (18,0)
       case 'uuid':       return 'UNIQUEIDENTIFIER';
       case 'bigint':     return 'BIGINT';
       // T-SQL booleans are BIT; the driver coerces JS true/false to 1/0.

@@ -12,7 +12,7 @@ import type { ModelDef } from '../../schema/types';
 // A bigserial id past Number.MAX_SAFE_INTEGER cannot be a `number` without
 // being rounded to a different id, so that is an error rather than a guess.
 
-type Plan = Array<[field: string, to: 'number' | 'bigint']>;
+type Plan = Array<[field: string, to: 'number' | 'bigint' | 'decimal']>;
 const plans = new WeakMap<object, Plan>();
 
 function planFor(model: ModelDef<any>): Plan {
@@ -23,6 +23,7 @@ function planFor(model: ModelDef<any>): Plan {
     const def = f as { kind?: string; idType?: string };
     if (def.kind === 'id' && def.idType === 'bigserial') plan.push([name, 'number']);
     else if (def.kind === 'bigint') plan.push([name, 'bigint']);
+    else if (def.kind === 'decimal') plan.push([name, 'decimal']);
   }
   plans.set(model, plan);
   return plan;
@@ -59,6 +60,15 @@ function toBigint(model: ModelDef<any>, field: string, v: unknown): unknown {
   return v;
 }
 
+// f.decimal() is typed as a string. SQLite (NUMERIC affinity) hands back a
+// number and DuckDB a DuckDBDecimalValue object; both read as the string.
+function toDecimalString(v: unknown): unknown {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'bigint') return String(v);
+  if (typeof v === 'object' && v && typeof (v as any).toString === 'function' && 'scale' in (v as object)) return String(v);
+  return v;
+}
+
 /** The row with its bigserial ids as numbers and f.bigint() fields as bigints. */
 export function decodeWideIntegers<T extends Record<string, unknown> | null | undefined>(
   model: ModelDef<any> | undefined,
@@ -72,7 +82,7 @@ export function decodeWideIntegers<T extends Record<string, unknown> | null | un
     if (!(field in row)) continue;
     const v = (row as Record<string, unknown>)[field];
     if (v == null) continue;
-    const next = to === 'number' ? toNumber(model, field, v) : toBigint(model, field, v);
+    const next = to === 'number' ? toNumber(model, field, v) : to === 'bigint' ? toBigint(model, field, v) : toDecimalString(v);
     if (next !== v) {
       out ??= { ...(row as Record<string, unknown>) };
       out[field] = next;

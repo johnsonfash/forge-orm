@@ -115,11 +115,13 @@ export class IndexeddbAdapter implements Adapter {
   }
 
   executeSelect(node: SelectNode, model: ModelDef<any>, opts?: ExecOpts): Promise<any[]> {
+    assertDecimalUse(model, node);
     return this._track('select', node,
       () => executeSelect(this.db, node, model, opts ?? {}),
       (r) => r.length);
   }
   executeCount(node: CountNode, model: ModelDef<any>, opts?: ExecOpts): Promise<number> {
+    assertDecimalUse(model, node);
     return this._track('count', node,
       () => executeCount(this.db, node, model, opts ?? {}),
       () => 1);
@@ -130,16 +132,19 @@ export class IndexeddbAdapter implements Adapter {
       (r) => r.count);
   }
   executeUpdate(node: UpdateNode, model: ModelDef<any>, opts?: ExecOpts): Promise<{ doc?: any; count: number }> {
+    assertDecimalUse(model, node);
     return this._track('update', node,
       () => executeUpdate(this.db, node, model, opts ?? {}),
       (r) => r.count, opts?.semanticOp);
   }
   executeDelete(node: DeleteNode, model: ModelDef<any>, opts?: ExecOpts): Promise<{ doc?: any; count: number }> {
+    assertDecimalUse(model, node);
     return this._track('delete', node,
       () => executeDelete(this.db, node, model, opts ?? {}),
       (r) => r.count);
   }
   executeGroupBy(node: GroupByNode, model: ModelDef<any>, opts?: ExecOpts): Promise<any[]> {
+    assertDecimalUse(model, node);
     return this._track('groupBy', node,
       () => executeGroupBy(this.db, node, model, opts ?? {}),
       (r) => r.length);
@@ -199,6 +204,39 @@ export class IndexeddbAdapter implements Adapter {
     if (url.startsWith('idb:')) return url.slice('idb:'.length) || 'forge';
     if (url.startsWith('indexeddb:')) return url.slice('indexeddb:'.length) || 'forge';
     return url || 'forge';
+  }
+}
+
+// IndexedDB keeps an f.decimal() as the string it was given: there is no
+// decimal type, and a JS number would lose the precision the column exists
+// for. Equality works on that; ordering, ranges, sums and arithmetic would
+// compare or add text ('10' < '9', '1.10' + '0.1' = '1.100.1'), so they throw.
+const DECIMAL_RANGE_OPS = new Set(['lt', 'lte', 'gt', 'gte']);
+function assertDecimalUse(model: ModelDef<any>, node: any): void {
+  const fields = model.fields as Record<string, { kind?: string }>;
+  const dec = (f: string | undefined) => !!f && fields[f]?.kind === 'decimal';
+  const fail = (what: string, f: string) => {
+    throw new Error(
+      `[forge:indexeddb] ${what} on the decimal column '${model.collection}.${f}' is not supported: ` +
+      `IndexedDB stores a decimal as text. Use f.int() in cents or f.float() for values you sort, compare or add.`,
+    );
+  };
+  const walk = (t: any): void => {
+    if (!t) return;
+    if (t.kind === 'leaf' && dec(t.field) && DECIMAL_RANGE_OPS.has(t.op)) fail(`'${t.op}'`, t.field);
+    if (t.kind === 'and' || t.kind === 'or') t.children.forEach(walk);
+    if (t.kind === 'not') walk(t.child);
+  };
+  walk(node.where);
+  for (const o of node.orderBy ?? []) if (dec(o.field)) fail('orderBy', o.field);
+  for (const op of ['increment', 'multiply', 'divide', 'max', 'min']) {
+    for (const f of Object.keys(node[op] ?? {})) if (dec(f)) fail(op, f);
+  }
+  for (const b of ['_sum', '_avg', '_min', '_max']) {
+    for (const [alias, v] of Object.entries(node[b] ?? {})) {
+      const f = v && typeof v === 'object' ? (v as any).field ?? alias : alias;
+      if (v && dec(f)) fail(b, f);
+    }
   }
 }
 

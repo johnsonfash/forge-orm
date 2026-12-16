@@ -74,7 +74,7 @@ export const DuckdbDialect: Dialect = {
       case 'float':      return 'DOUBLE';
       case 'decimal':    return field.precision != null
                            ? `DECIMAL(${field.precision}${field.scale != null ? `,${field.scale}` : ''})`
-                           : 'DECIMAL';
+                           : 'DECIMAL(38,10)';   // bare DECIMAL is (18,3)
       case 'uuid':       return 'UUID';
       case 'bigint':     return 'BIGINT';
       case 'bool':       return 'BOOLEAN';

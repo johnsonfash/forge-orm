@@ -84,7 +84,7 @@ export const MysqlDialect: Dialect = {
       case 'float':      return 'DOUBLE PRECISION';
       case 'decimal':    return field.precision != null
                            ? `DECIMAL(${field.precision}${field.scale != null ? `,${field.scale}` : ''})`
-                           : 'DECIMAL(10,0)';
+                           : 'DECIMAL(65,30)';   // Prisma's default; bare DECIMAL is (10,0) and rounds to whole numbers
       case 'uuid':       return 'CHAR(36)';
       case 'bigint':     return 'BIGINT';
       case 'bool':       return 'TINYINT(1)';

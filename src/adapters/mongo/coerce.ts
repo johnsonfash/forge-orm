@@ -85,6 +85,8 @@ export function coerceFieldValue(
       return idStringToObjectId(value);
     case 'dateTime':
       return dateInToDate(value);
+    case 'decimal':
+      return toDecimal128(value, ctx);
     case 'embed':
     case 'embedMany': {
       // Recursively coerce embedded fields by their schema.
@@ -98,6 +100,18 @@ export function coerceFieldValue(
     default:
       return value;
   }
+}
+
+// f.decimal() is stored as BSON Decimal128, so it sorts, compares and sums
+// as a number. It used to be stored as the string it was given: orderBy and
+// gt / lt compared text ('10' < '9') and _sum / $inc saw no number at all.
+function toDecimal128(value: any, ctx?: { model?: string; name?: string }): any {
+  if (typeof value === 'object' && value?._bsontype === 'Decimal128') return value;
+  const text = typeof value === 'bigint' ? value.toString() : typeof value === 'number' ? String(value) : value;
+  if (typeof text !== 'string' || !/^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/.test(text)) {
+    throw new Error(`[forge] ${ctx?.model ?? '?'}.${ctx?.name ?? '?'} is a decimal; ${JSON.stringify(String(value))} is not a number.`);
+  }
+  return mongo().Decimal128.fromString(text.trim());
 }
 
 // A `bytes` value, or a filter operator carrying one ({ $in: [buf, buf] }).
@@ -235,6 +249,7 @@ function decodeValue(field: FieldDef | undefined, value: any): any {
   // which is neither, and which the app cannot use as a typed array.
   if (field?.kind === 'bytes') return fromDriverBytes(value);
   if (value instanceof mongo().ObjectId) return value.toString();
+  if (field?.kind === 'decimal' && typeof value === 'object' && value._bsontype === 'Decimal128') return value.toString();
   if (Array.isArray(value)) return value.map((v) => decodeValue(field, v));
   if (field?.kind === 'embed' || field?.kind === 'embedMany') {
     const embed = field.embedOf?.();

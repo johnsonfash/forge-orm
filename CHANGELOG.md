@@ -80,6 +80,21 @@ IndexedDB and rounded on MySQL/DuckDB). A bigint operand stays a bigint
 BigInt"). `{ unset: false }` is no change instead of storing the object.
 Tests: `update-data-values.spec.ts`.
 
+**Fixed: decimals rounded, came back as the wrong type, or sorted as text.**
+`f.decimal()` with no precision emitted MySQL's bare `DECIMAL` = `(10,0)` and
+rounded `1.25` to `1`; it now emits `DECIMAL(65,30)` (MSSQL `DECIMAL(32,16)`,
+DuckDB `DECIMAL(38,10)`; Prisma's defaults). `f.decimal({ scale })` without a
+precision throws instead of being ignored. SQLite and DuckDB read decimals
+back as strings (a number / a `{ width, scale, value }` object before). On
+MongoDB decimals are stored as `Decimal128`, so `orderBy`, `gt`/`lt`,
+`_sum`/`_max` and `increment` work numerically (as strings, `'10'` sorted
+before `'9'` and `_sum` was 0). IndexedDB has no decimal type; ordering,
+ranges, sums and arithmetic on a decimal column throw there instead of
+comparing text. *Breaking:* MySQL/MSSQL/DuckDB tables created from a bare
+`f.decimal()` will show a column-type change in the next diff; MongoDB
+documents written with string decimals by an older forge no longer match
+numeric filters until rewritten. Tests: `decimal-values.spec.ts`.
+
 From a second review by a consuming app (Elevation), which audited its 99 raw
 SQL calls against forge. The bugs below were found by reading forge's code;
 each now has a test that failed before the fix.

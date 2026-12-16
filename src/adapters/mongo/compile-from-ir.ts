@@ -561,19 +561,24 @@ function compileUpdateAsPipeline(
   for (const [k, v] of Object.entries(remapAndCoerce(m, node.set ?? {}))) {
     setStage[k] = { $literal: v };
   }
-  for (const [k, v] of Object.entries(node.increment ?? {})) {
+  for (const [k, v0] of Object.entries(node.increment ?? {})) {
+    const v = numOperand(m, k, v0);
     setStage[appKeyToDbKey(k)] = { $add: [{ $ifNull: [ref(k), 0] }, v] };
   }
-  for (const [k, v] of Object.entries(node.multiply ?? {})) {
+  for (const [k, v0] of Object.entries(node.multiply ?? {})) {
+    const v = numOperand(m, k, v0);
     setStage[appKeyToDbKey(k)] = { $multiply: [{ $ifNull: [ref(k), 0] }, v] };
   }
-  for (const [k, v] of Object.entries(node.divide ?? {})) {
+  for (const [k, v0] of Object.entries(node.divide ?? {})) {
+    const v = numOperand(m, k, v0);
     setStage[appKeyToDbKey(k)] = { $divide: [{ $ifNull: [ref(k), 0] }, v] };
   }
-  for (const [k, v] of Object.entries(node.max ?? {})) {
+  for (const [k, v0] of Object.entries(node.max ?? {})) {
+    const v = numOperand(m, k, v0);
     setStage[appKeyToDbKey(k)] = { $max: [{ $ifNull: [ref(k), v] }, v] };
   }
-  for (const [k, v] of Object.entries(node.min ?? {})) {
+  for (const [k, v0] of Object.entries(node.min ?? {})) {
+    const v = numOperand(m, k, v0);
     setStage[appKeyToDbKey(k)] = { $min: [{ $ifNull: [ref(k), v] }, v] };
   }
   for (const [k, v] of Object.entries(node.push ?? {})) {
@@ -762,10 +767,17 @@ export function compileDelete(node: DeleteNode, modelOverride?: ModelDef<any>): 
   return { kind: 'mongo', collection: m.collection, op: 'findOneAndDelete', args: { filter } };
 }
 
-function remapKeys(_m: ModelDef<any>, obj: Record<string, any>): Record<string, any> {
+// Numeric-op operands. A decimal column is stored as Decimal128, and its
+// operand goes as one too so the arithmetic stays decimal.
+function remapKeys(m: ModelDef<any>, obj: Record<string, any>): Record<string, any> {
   const out: Record<string, any> = {};
-  for (const k of Object.keys(obj)) out[appKeyToDbKey(k)] = obj[k];
+  for (const k of Object.keys(obj)) out[appKeyToDbKey(k)] = numOperand(m, k, obj[k]);
   return out;
+}
+
+function numOperand(m: ModelDef<any>, k: string, v: any): any {
+  const def = getFieldDef(m, k);
+  return def?.kind === 'decimal' ? coerceFieldValue(def, v) : v;
 }
 
 /**

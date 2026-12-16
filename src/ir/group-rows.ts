@@ -54,6 +54,8 @@ export function aggValue(bucket: string, kind: string | undefined, v: unknown): 
   if (minMax && !NUMERIC_KINDS.has(kind ?? '')) return v;
   if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : v;
   if (typeof v === 'string' && /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(v)) return Number(v);
+  // MongoDB's Decimal128 and DuckDB's decimal value (a decimal column).
+  if (typeof v === 'object' && ((v as any)._bsontype === 'Decimal128' || 'scale' in (v as object))) return Number(String(v));
   return v;
 }
 

@@ -24,7 +24,7 @@ export function rowDecoder(
       const f = fd as any;
       const c = convertFor(f.kind, f);
       if (c) steps.push([name, c]);
-      if ((f.kind === 'id' && f.idType === 'bigserial') || f.kind === 'bigint') wide = true;
+      if ((f.kind === 'id' && f.idType === 'bigserial') || f.kind === 'bigint' || f.kind === 'decimal') wide = true;
     }
     plan = { steps, wide };
     cache.set(model, plan);

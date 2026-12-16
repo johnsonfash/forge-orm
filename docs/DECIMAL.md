@@ -130,11 +130,16 @@ sourced from `src/adapters/<dialect>/dialect.ts`:
 | Dialect  | DDL                               | Max precision | Notes                                                                 |
 |----------|-----------------------------------|---------------|------------------------------------------------------------------------|
 | Postgres | `numeric(12, 2)`                  | unbounded     | Arbitrary precision; `numeric` with no `(p,s)` is unlimited.            |
-| MySQL    | `DECIMAL(12, 2)`                  | 65 digits     | `DECIMAL` with no args defaults to `(10, 0)` — *no decimals*.          |
-| SQLite   | `NUMERIC`                         | dynamic       | `precision` / `scale` are *parsed but ignored*. See below.             |
-| DuckDB   | `DECIMAL(12, 2)`                  | 38 digits     | Stored as `HUGEINT × 10⁻scale`; arithmetic stays exact.                |
-| MSSQL    | `DECIMAL(12, 2)`                  | 38 digits     | `DECIMAL` and `NUMERIC` are synonyms.                                  |
+| MySQL    | `DECIMAL(12, 2)`                  | 65 digits     | `f.decimal()` with no args emits `DECIMAL(65,30)` (Prisma's default).  |
+| SQLite   | `NUMERIC`                         | dynamic       | `precision` / `scale` are *parsed but ignored*; values are doubles. See below. |
+| DuckDB   | `DECIMAL(12, 2)`                  | 38 digits     | No args: `DECIMAL(38,10)`. Arithmetic stays exact.                      |
+| MSSQL    | `DECIMAL(12, 2)`                  | 38 digits     | No args: `DECIMAL(32,16)` (Prisma's default).                           |
 | Mongo    | (none — BSON `Decimal128`)        | 34 digits     | `Decimal128` is IEEE 754-2008 decimal; survives round-trip.            |
+| IndexedDB| (none — the string as given)      | —             | Equality only: ordering, ranges, sums and arithmetic throw.            |
+
+`f.decimal({ scale })` without a `precision` throws: a scale on its own was
+silently dropped. Every dialect reads the value back as a string (SQLite
+and DuckDB used to hand back a number / a driver object).
 
 ### Postgres — `numeric(p, s)` / `decimal(p, s)`
 
@@ -149,10 +154,11 @@ differ. `numeric` is the right tool.
 
 ### MySQL — `DECIMAL(p, s)` and the `MONEY` myth
 
-`DECIMAL(12, 2)` is exact, up to 65 digits. The trap is the default:
-`DECIMAL` with no arguments is `DECIMAL(10, 0)` — *zero* decimals.
-`f.decimal()` without args emits exactly that, so always pass them
-explicitly.
+`DECIMAL(12, 2)` is exact, up to 65 digits. The trap is MySQL's default:
+`DECIMAL` with no arguments is `DECIMAL(10, 0)` — *zero* decimals. Before
+this release `f.decimal()` without args emitted exactly that and rounded
+`1.25` to `1`; it now emits `DECIMAL(65,30)`, as Prisma does. Passing a
+precision and scale that fit your values is still the better choice.
 
 MySQL and MariaDB have no `MONEY` type. The `mysql2` driver returns
 `DECIMAL` as a string when `decimalNumbers: false` (the default, what
@@ -203,6 +209,9 @@ column type at deploy. The Row shape stays string either way.
 
 ### Mongo — BSON `Decimal128`
 
+Values are stored as `Decimal128` (they used to be stored as the string
+given, which sorted as text and summed to 0 — documents written that way
+by an older forge are not matched by numeric filters until rewritten).
 Added in MongoDB 3.4. IEEE 754-2008 decimal128 — 34 significant digits,
 exponent range −6143 to +6144. Exact arithmetic in `$sum`, `$avg`,
 `$multiply`, `$add`. The `mongodb` driver hands back a
