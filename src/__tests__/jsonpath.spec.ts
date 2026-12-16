@@ -85,7 +85,11 @@ describe('JSON path per dialect', () => {
       where: { meta: { path: 'role', eq: 'admin' } },
     });
     expect(art.sql).toMatch(/= \$1/);
-    expect(art.params).toEqual(['admin']);
+    // An untyped json column may hold an array at the top level, so a
+    // positive path filter also matches any element: the value is bound a
+    // second time for that branch (postgres-jsonb-write-and-filter.spec).
+    expect(art.params).toEqual(['admin', 'admin']);
+    expect(art.sql).toContain('jsonb_array_elements');
   });
 
   it('contains compiles to a LIKE on the extracted text', () => {

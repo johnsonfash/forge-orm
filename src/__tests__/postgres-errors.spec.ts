@@ -37,6 +37,15 @@ describe('PG errors — SQLSTATE → DbKnownError', () => {
     }
   });
 
+  it('42703 (undefined_column) names the column from the message', () => {
+    // pg leaves `column` unset for this one; the name is only in the text.
+    try { rethrowPgError(pgError('42703', { message: 'column "price" of relation "items" does not exist' })); fail('expected throw'); }
+    catch (e: any) {
+      expect(e.code).toBe('P2022');
+      expect(e.message).toMatch(/"price" of relation "items"/);
+    }
+  });
+
   it('40P01 (deadlock) → P2034', () => {
     try { rethrowPgError(pgError('40P01')); fail('expected throw'); }
     catch (e: any) {

@@ -44,7 +44,11 @@ const MAP: SqlstateMap = {
   },
   // 42xxx — schema / syntax
   '42P01': { code: 'P2021', message: (e) => `Table does not exist: ${e.table ?? '(unknown)'}` },
-  '42703': { code: 'P2022', message: (e) => `Column does not exist: ${e.column ?? '(unknown)'}` },
+  // Postgres leaves `column` unset on 42703 and names it only in the message
+  // (`column "price" of relation "items" does not exist`), so the message is
+  // what carries it. "Column does not exist: (unknown)" sent a reader to
+  // guess which of a dozen written fields the schema lacked.
+  '42703': { code: 'P2022', message: (e) => `Column does not exist: ${e.column ?? e.message ?? '(unknown)'}` },
   '42P02': { code: 'P2022', message: (e) => `Parameter does not exist: ${e.message ?? ''}` },
   // 40xxx — transaction
   '40P01': { code: 'P2034', message: () => 'Transaction deadlock — please retry' },

@@ -128,7 +128,9 @@ describe('a path filter speaks the public operator vocabulary', () => {
     // nothing: subOp stayed at its 'eq' default and the value stayed
     // null, giving `meta->>'a' IS NULL` for `equals: 5`.
     expect(sql({ meta: { path: ['a'], equals: 5 } })).toMatch(/->>'a'\)::numeric END = \$1/);
-    expect(params({ meta: { path: ['a'], equals: 5 } })).toEqual([5]);
+    // Twice: once for the column as an object, once per array element
+    // (a path into an array matches any element, as on Mongo).
+    expect(params({ meta: { path: ['a'], equals: 5 } })).toEqual([5, 5]);
     expect(sql({ meta: { path: ['a'], equals: 5 } })).not.toMatch(/IS NULL/);
   });
 
@@ -140,7 +142,7 @@ describe('a path filter speaks the public operator vocabulary', () => {
   });
 
   it('the internal spellings still work, so nothing written before breaks', () => {
-    expect(params({ meta: { path: ['a'], eq: 5 } })).toEqual([5]);
+    expect(params({ meta: { path: ['a'], eq: 5 } })).toEqual([5, 5]);
   });
 
   it('`equals: null` still means IS NULL, which is a real question', () => {
@@ -160,5 +162,66 @@ describe('a path filter speaks the public operator vocabulary', () => {
 
   it('and reaches the dotted form as well', () => {
     expect(sql({ 'meta.email': { contains: 'X', mode: 'insensitive' } })).toMatch(/ILIKE|lower\(.*\) LIKE lower\(/);
+  });
+});
+
+describe('a whole-value comparison against a json column', () => {
+  const compile = (where: Record<string, unknown>) =>
+    compileSelect(buildSelect('sale', Sale, { where }, SCHEMA) as any, Sale);
+
+  it('binds the value as JSON text cast to jsonb, so `equals: []` can match', () => {
+    // Bound raw, node-pg sends a JS array as a Postgres ARRAY literal: `[]`
+    // went over the wire as `{}`, which jsonb reads as an empty OBJECT, so
+    // "receipts with no lines" matched nothing; `[{…}]` threw "invalid input
+    // syntax for type json".
+    const a = compile({ tags: { equals: [] } });
+    expect(a.sql).toMatch(/"tags" = \$1::text::jsonb/);
+    expect(a.params).toEqual(['[]']);
+    const b = compile({ customer: { equals: { id: 'c1' } } });
+    expect(b.params).toEqual(['{"id":"c1"}']);
+  });
+
+  it('does the same for not-equals, NOT, and in / notIn', () => {
+    expect(compile({ tags: { not: [] } }).sql).toMatch(/"tags" <> \$1::text::jsonb/);
+    expect(compile({ NOT: { tags: { equals: [] } } }).sql).toMatch(/NOT \(.*"tags" = \$1::text::jsonb\)/);
+    const i = compile({ tags: { in: [[], ['a']] } });
+    expect(i.sql).toMatch(/"tags" IN \(\$1::text::jsonb, \$2::text::jsonb\)/);
+    expect(i.params).toEqual(['[]', '["a"]']);
+    expect(compile({ tags: { notIn: [[], null] } }).sql).toMatch(/NOT IN \(\$1::text::jsonb\) AND .*"tags" IS NOT NULL/);
+  });
+
+  it('leaves null as IS NULL and a real array column alone', () => {
+    expect(compile({ tags: { equals: null } }).sql).toMatch(/"tags" IS NULL/);
+    // text[] is a real array: node-pg's array literal is right for it.
+    const l = compile({ labels: { equals: ['a'] } });
+    expect(l.sql).not.toMatch(/jsonb/);
+    expect(l.params).toEqual([['a']]);
+  });
+});
+
+describe('a path into a json array matches if any element matches (Mongo parity)', () => {
+  const compile = (where: Record<string, unknown>) =>
+    compileSelect(buildSelect('sale', Sale, { where }, SCHEMA) as any, Sale);
+
+  it('equals on a json column tries the object AND every element of an array', () => {
+    const a = compile({ tags: { path: ['method'], equals: 'cash' } });
+    expect(a.sql).toMatch(/jsonb_array_elements\(CASE WHEN jsonb_typeof\("pos_sales"\."tags"\) = 'array'/);
+    expect(a.sql).toMatch(/"__forge_el"\."v"/);
+    expect(a.sql).toMatch(/ OR EXISTS \(SELECT 1 FROM jsonb_array_elements/);
+  });
+
+  it('contains / in / ranges get the element form too', () => {
+    for (const op of [{ contains: 'x' }, { in: ['a', 'b'] }, { gt: 3 }]) {
+      expect(compile({ tags: { path: ['k'], ...op } }).sql).toMatch(/jsonb_array_elements/);
+    }
+  });
+
+  it('negative questions keep their object meaning', () => {
+    expect(compile({ tags: { path: ['k'], not: 'x' } }).sql).not.toMatch(/jsonb_array_elements/);
+    expect(compile({ tags: { path: ['k'], equals: null } }).sql).not.toMatch(/jsonb_array_elements/);
+  });
+
+  it('a numeric first segment is an index, not an element walk', () => {
+    expect(compile({ tags: { path: ['0', 'k'], equals: 'x' } }).sql).not.toMatch(/jsonb_array_elements/);
   });
 });

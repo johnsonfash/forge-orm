@@ -644,9 +644,40 @@ export class CollectionWrapper<
     }
     if (this._autoIdName && data[this._autoIdName] == null) {
       const id = this._autoIdKind === 'objectId' ? objectIdHex() : randomUUID();
-      return { ...data, [this._autoIdName]: id };
+      data = { ...data, [this._autoIdName]: id };
     }
-    return data;
+    return this._fillNowDefaults(data);
+  }
+
+  /*
+   * `default('now')` is filled HERE, in JavaScript, on SQL — not left to the
+   * column's `DEFAULT now()`.
+   *
+   * The server clock is microsecond-precise; a JS Date holds milliseconds.
+   * A row stamped by `now()` therefore reads back as a Date that is NOT
+   * equal to what is stored, and every compare-and-set written the natural
+   * way — read the row, then `updateMany({ where: { id, updatedAt:
+   * row.updatedAt } })` — matches nothing, for ever. Mongo stores
+   * milliseconds and forge's Mongo path already filled the value in JS
+   * (`applyCreateDefaults`), so this is the same rule on every adapter.
+   * The DDL keeps `DEFAULT now()` for rows written by hand.
+   */
+  private _nowFields?: string[];
+  private _fillNowDefaults(data: any): any {
+    if (this._nowFields === undefined) {
+      this._nowFields = Object.entries(this.model.fields)
+        .filter(([, fd]) => (fd as any).default?.kind === 'now')
+        .map(([name]) => name);
+    }
+    if (this._nowFields.length === 0) return data;
+    let out = data;
+    let now: Date | undefined;
+    for (const name of this._nowFields) {
+      if (out[name] !== undefined) continue;
+      if (out === data) out = { ...data };
+      out[name] = now ??= new Date();
+    }
+    return out;
   }
 
   // Auto-bump `.updatedAt()` fields on every update, on all databases. Sets the

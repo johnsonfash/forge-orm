@@ -160,10 +160,17 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
       if (ctx.d.name === 'mysql' && leaf.value !== null && typeof leaf.value === 'object' && !(leaf.value instanceof Date)) {
         return `${col} = CAST(${ph(JSON.stringify(leaf.value))} AS JSON)`;
       }
+      // A json / embed column on Postgres is jsonb: the value goes in as its
+      // JSON text cast to jsonb (via ::text, so postgres.js, which asks the
+      // server for parameter types, does not JSON-encode the text again). Bound raw, node-pg sends a JS array as a
+      // Postgres ARRAY literal (`[]` became `{}`), so `equals: []` matched
+      // nothing and `equals: [{…}]` threw "invalid input syntax for type json".
+      if (pgJsonCompare(ctx, leaf.field)) return `${col} = ${ph(JSON.stringify(leaf.value))}::text::jsonb`;
       return `${col} = ${ph(leaf.value)}`;
     case 'ne':
       if (leaf.value === null) return `${col} IS NOT NULL`;
       if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${textCol(ctx, leaf.field, col)}) <> LOWER(${ph(leaf.value)})`;
+      if (pgJsonCompare(ctx, leaf.field)) return `${col} <> ${ph(JSON.stringify(leaf.value))}::text::jsonb`;
       return `${col} <> ${ph(leaf.value)}`;
     /*
      * A `null` INSIDE THE LIST IS A MEMBER, NOT A COMPARISON.
@@ -201,6 +208,12 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
       // a bare `FALSE` is not valid T-SQL, so the literal comes from the dialect.
       if (!arr.length) return ctx.d.falseLiteral;
       const vals = arr.filter((v) => v !== null && v !== undefined);
+      if (pgJsonCompare(ctx, leaf.field)) {
+        const jph = (v: unknown) => `${ph(JSON.stringify(v))}::text::jsonb`;
+        if (vals.length === arr.length) return `${col} IN (${vals.map(jph).join(', ')})`;
+        if (!vals.length) return `${col} IS NULL`;
+        return `(${col} IN (${vals.map(jph).join(', ')}) OR ${col} IS NULL)`;
+      }
       if (vals.length === arr.length) return `${col} IN (${vals.map(ph).join(', ')})`;
       // Only nulls were asked for.
       if (!vals.length) return `${col} IS NULL`;
@@ -210,6 +223,12 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
       const arr = leaf.value as unknown[];
       if (!arr.length) return ctx.d.trueLiteral;
       const vals = arr.filter((v) => v !== null && v !== undefined);
+      if (pgJsonCompare(ctx, leaf.field)) {
+        const jph = (v: unknown) => `${ph(JSON.stringify(v))}::text::jsonb`;
+        if (vals.length === arr.length) return `${col} NOT IN (${vals.map(jph).join(', ')})`;
+        if (!vals.length) return `${col} IS NOT NULL`;
+        return `(${col} NOT IN (${vals.map(jph).join(', ')}) AND ${col} IS NOT NULL)`;
+      }
       if (vals.length === arr.length) return `${col} NOT IN (${vals.map(ph).join(', ')})`;
       if (!vals.length) return `${col} IS NOT NULL`;
       return `(${col} NOT IN (${vals.map(ph).join(', ')}) AND ${col} IS NOT NULL)`;
@@ -259,7 +278,9 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
       if (!leaf.jsonPath) return ctx.d.trueLiteral;
       const { path, subOp } = leaf.jsonPath;
       const d = ctx.d;
-      const rawCol = `${ctx.table}.${d.quoteIdent(leaf.field)}`;
+      // `let`: the array-element form below re-runs the same builders
+      // against each element instead of the column.
+      let rawCol = `${ctx.table}.${d.quoteIdent(leaf.field)}`;
       const ph = (v: unknown) => d.placeholder(ctx.params, v);
       const render = (v: unknown) => d.jsonPathExpr
         ? d.jsonPathExpr(rawCol, path, v, ctx.params, subOp)
@@ -301,6 +322,7 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
         const operand = k === 'boolean' && d.name === 'mysql' ? String(v) : coerceJsonOperand(v);
         return ci && typeof v === 'string' ? `LOWER(${value}) ${op} LOWER(${ph(v)})` : `${value} ${op} ${ph(operand)}`;
       };
+      const build = (): string => {
       switch (subOp) {
         case 'eq': {
           if (leaf.value === null) {
@@ -361,6 +383,36 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
         }
       }
       throw new Error(`[forge] where.${leaf.field}: path operator '${String(subOp)}' is not supported.`);
+      };
+      /*
+       * A PATH INTO AN ARRAY OF OBJECTS MATCHES IF ANY ELEMENT MATCHES.
+       *
+       * That is what the same filter means on MongoDB, which walks arrays
+       * on its own: `{ payments: { path: ['method'], equals: 'cash' } }`
+       * finds a sale with a cash payment among several. On Postgres the
+       * path was read off the column itself, `payments->>'method'`, which
+       * is NULL when `payments` is an array, so the filter matched nothing:
+       * a till's Cash chip and a recall trace by SKU (`lines`) came back
+       * empty with no error. The positive operators now also try every
+       * element of a top-level array. An untyped json column may hold
+       * either shape, so it keeps the object form beside it; embedMany is
+       * always an array. A negative operator (`not`, `equals: null`) keeps
+       * its object meaning; "no element matches" is a different question.
+       */
+      const positive = subOp === 'eq' ? leaf.value !== null
+        : subOp === 'in' || subOp === 'contains' || subOp === 'has'
+          || subOp === 'lt' || subOp === 'lte' || subOp === 'gt' || subOp === 'gte';
+      const firstIsIndex = path.length > 0 && /^\d+$/.test(String(path[0]));
+      if (d.name === 'postgres' && positive && !firstIsIndex && (fk === 'json' || fk === 'embedMany')) {
+        const colExpr = rawCol;
+        const onColumn = fk === 'json' ? build() : null;
+        rawCol = '"__forge_el"."v"';
+        const onElement = build();
+        rawCol = colExpr;
+        const anyEl = `EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${colExpr}) = 'array' THEN ${colExpr} ELSE '[]'::jsonb END) AS "__forge_el"("v") WHERE ${onElement})`;
+        return onColumn ? `(${onColumn} OR ${anyEl})` : anyEl;
+      }
+      return build();
     }
     case 'near': {
       const fld = ctx.model.fields[leaf.field];
@@ -1442,6 +1494,11 @@ function pinsOneRow(m: ModelDef<any>, tree: WhereTree | undefined): boolean {
  * which is why the array operators have to be chosen by the COLUMN type and
  * not by the operand.
  */
+/** A whole-value comparison against a Postgres jsonb column. */
+function pgJsonCompare(ctx: CompileCtx, field: string): boolean {
+  return ctx.d.name === 'postgres' && isJsonField(ctx, field);
+}
+
 function isJsonField(ctx: CompileCtx, field: string): boolean {
   const kind = (ctx.model.fields[field] as FieldDef | undefined)?.kind;
   return kind === 'json' || kind === 'embed' || kind === 'embedMany';

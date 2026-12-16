@@ -4,6 +4,28 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## Unreleased
+
+Postgres fixes found porting an application from MongoDB. No API changes.
+
+- **Whole-value equality on a json / embed column works on Postgres.**
+  `{ tags: { equals: [] } }`, `{ meta: { equals: { a: 1 } } }`, `not`,
+  `in` and `notIn` against a json column bind the value as JSON text cast
+  to `jsonb`. node-pg used to send `[]` as the array literal `{}` (no
+  match) and an array of objects as an error.
+- **A path filter reaches into a top-level array.** On a `json` or
+  `embedMany` column holding an array, `{ payments: { path: 'method',
+  equals: 'cash' } }` matches a row where ANY element has that value, as
+  Mongo's dotted path does. Positive operators only (equals, in, contains,
+  has, lt/lte/gt/gte); a `json` column also keeps the object form.
+- **`default('now')` is stamped in JavaScript on SQL inserts.** The
+  database's `now()` has microsecond precision and a JS Date
+  milliseconds, so a row read back and used as a compare-and-set
+  (`where: { updatedAt: seen }`) never matched again. create, createMany
+  and the create side of upsert fill it with one `new Date()`.
+- **"column does not exist" names the column** (SQLSTATE 42703 used to
+  say `(unknown)`).
+
 ## 3.0.1 — 2026-12-16
 
 Fixes reported by an application moving its raw SQL onto 3.0. No API
