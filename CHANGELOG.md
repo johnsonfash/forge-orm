@@ -4,6 +4,55 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## 3.0.1 — 2026-12-16
+
+Fixes reported by an application moving its raw SQL onto 3.0. No API
+additions; no breaking changes.
+
+- **A unique declared in `indexes` is a unique key everywhere.**
+  `indexes: [{ keys: { owner: 1, kind: 1 }, unique: true }]` now gets the
+  `owner_kind` selector name, exactly like `uniques: [['owner', 'kind']]`:
+  `upsert({ where: { owner_kind: { owner, kind } } })` works (it warned
+  "unknown where key" and then refused with "needs a where that pins a
+  unique key"), and so do `findUnique`, `findFirst` and `findMany` with it
+  (in non-strict mode they warned and matched no row). Postgres also
+  counts it when deciding that an update pins one row. A partial (`where`
+  / `partialFilterExpression`) or expression unique index still does not
+  count. Every database. [UPSERT](docs/UPSERT.md)
+- **`createMany` applies defaults to rows of different shapes.** The
+  column list is the union of the rows' keys; a row that left out a column
+  another row named was written `NULL`, not the column's default, so a
+  `NOT NULL` column such as `f.json().default([])` failed the whole batch
+  ("Null constraint violation"). Postgres, MySQL, DuckDB and SQL Server
+  now write `DEFAULT` there; SQLite (no `DEFAULT` inside `VALUES`) writes
+  the field's declared default. MongoDB and IndexedDB already filled
+  defaults. An explicit `null` still writes `NULL`. [BATCH](docs/BATCH.md)
+- **`nearTo` uses the spatial index on Postgres.** `orderBy: { col: {
+  nearTo } }` sorted on the selected `ST_Distance`, which no index can
+  serve, so every row the `where` matched was measured and sorted. It now
+  sorts with PostGIS `<->`, which the GiST index answers nearest-first and
+  stops at `take`: on 61,930 points, 39 ms → 3.1 ms within 25 km and
+  49 ms → 0.3 ms with no radius (raw `<->`: 2.2 / 0.2 ms). `_distanceMeters`
+  is still the exact `ST_Distance`. On a 4326 `geography` column `<->` is
+  the great-circle distance, so rows within ~0.5% of each other can come
+  back in that order rather than the spheroid's (as a hand-written `<->`
+  query does); on a projected SRID it is exact; a non-4326 lon/lat column
+  keeps the old sort (it is cast to geography, which no index serves).
+  [GEO](docs/GEO.md#knn-with--)
+- **JSON `path` filters type-check on typed json columns.**
+  `where: { pickup: { path: 'area', not: '' } }` on `f.json<Place>()`
+  failed `tsc` ("string is not assignable to Place") because the column's
+  filter took only the whole value. A path filter is now typed with a JSON
+  scalar operand (`equals` / `not` / `in` / `lt`…`gte` / `contains` /
+  `has` / `mode`) on json, embed and list columns; a path on any other
+  column is a type error. [JSON-PATH](docs/JSON-PATH.md#types)
+- **Docs: relation `_count` on SQL is one statement.** AGGREGATIONS said a
+  relation `_count` ran one extra batched `GROUP BY` query per relation; on
+  every SQL database it is a correlated `COUNT(*)` subquery in the same
+  SELECT (MongoDB runs one batched `aggregate` per relation). RELATIONS
+  still said a `where` inside `_count` was ignored; it has filtered the
+  count since 3.0.0. [AGGREGATIONS](docs/AGGREGATIONS.md)
+
 ## 3.0.0 — 2026-12-16
 
 ### Breaking changes — read docs/UPGRADING.md
