@@ -302,13 +302,18 @@ function stripPostFilterOps(w: WhereTree | undefined): WhereTree | undefined {
  * pre-handled so a write that fails at the REQUEST (and rejects there
  * first) does not also surface as an unhandled rejection.
  */
+// Requests whose error a handler swallowed on purpose (a skipped duplicate).
+// Kept alongside preventDefault because fake-indexeddb cancels the event but
+// still reports defaultPrevented as false.
+const swallowed = new WeakSet<object>();
+
 export function txCommitted(tx: IDBTransaction): Promise<void> {
   const done = new Promise<void>((resolve, reject) => {
     tx.addEventListener('complete', () => resolve());
     // An error the request handler chose to swallow (preventDefault - e.g.
     // a skipped duplicate) still bubbles here; it does not fail the txn.
     tx.addEventListener('error', (ev) => {
-      if (ev.defaultPrevented) return;
+      if (ev.defaultPrevented || (ev.target && swallowed.has(ev.target))) return;
       reject((ev.target as IDBRequest | null)?.error ?? tx.error ?? abortError());
     });
     tx.addEventListener('abort', () => reject(tx.error ?? abortError()));
@@ -399,13 +404,16 @@ export async function executeInsert(
         }
         Object.assign(row, tokensForRow(row, searchable));
         await new Promise<void>((resolve, reject) => {
-          const req = node.skipDuplicates ? store.put(row) : store.add(row);
+          // add, never put: put replaced a row whose primary key clashed,
+          // so skipDuplicates overwrote the stored row instead of skipping it.
+          const req = store.add(row);
           req.onsuccess = () => { inserted.push(row); resolve(); };
           req.onerror = (ev) => {
             if (node.skipDuplicates && req.error?.name === 'ConstraintError') {
               // Skipping is a success: keep the transaction (and the rows
               // already written in it) alive instead of letting it abort.
               ev.preventDefault();
+              swallowed.add(req);
               resolve();
             } else reject(req.error);
           };

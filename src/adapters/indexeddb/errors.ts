@@ -20,9 +20,13 @@ const CODE_MAP: Record<string, string> = {
 
 export function wrapIdbError(err: unknown): DbKnownError {
   if (err instanceof DbKnownError) return err;
-  if (err instanceof Error) {
-    const code = CODE_MAP[err.name] ?? 'P2010';
-    return new DbKnownError(code, err.message, { originalName: err.name });
+  // By name, not `instanceof Error`: a DOMException from another realm (a
+  // worker, jsdom, fake-indexeddb under a test runner) is not an Error here,
+  // and a unique clash then came back as P2010 instead of P2002.
+  const name = typeof (err as { name?: unknown } | null)?.name === 'string' ? (err as { name: string }).name : undefined;
+  if (name) {
+    const message = String((err as { message?: unknown }).message ?? name);
+    return new DbKnownError(CODE_MAP[name] ?? 'P2010', message, { originalName: name });
   }
   return new DbKnownError('P2010', String(err));
 }
