@@ -14,6 +14,7 @@
 
 import { createDb, forgeSql, ForgeDbNull, f, model, rel, duckdbDriver } from './src';
 import type { ForgeOf, ForgeDb } from './src';
+import type { WhereInput } from './src/schema/core';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -237,12 +238,57 @@ async function _selectFalseTyping(conn: unknown, instance: unknown) {
 void _selectFalseTyping;
 
 // =============================================================================
+// Section E (3.0.1): a json `path` filter on a typed json column takes a value
+// AT the path, not the column's whole type; a unique declared in `indexes`
+// gets the same composite selector name as `uniques`.
+// =============================================================================
+async function _jsonPathAndIndexUniqueTyping() {
+  type Place = { area: string; lat: number };
+  const Trip = model('e_trips', {
+    id: f.id({ type: 'string' }),
+    owner: f.string(),
+    kind: f.string(),
+    pickup: f.json<Place>(),
+    dropoff: f.json<Place>().optional(),
+    stops: f.json<string[]>().default([]),
+    note: f.string().optional(),
+  }, { indexes: [{ keys: { owner: 1, kind: 1 }, unique: true }] });
+  const edb = await createDb({ url: 'sqlite::memory:', schema: { trip: Trip } });
+  await edb.trip.findMany({ where: { pickup: { path: 'area', not: '' } } });
+  await edb.trip.findMany({ where: { pickup: { path: ['area'], equals: 'Ikeja', mode: 'insensitive' } } });
+  await edb.trip.findMany({ where: { dropoff: { path: 'lat', gt: 6 } } });
+  await edb.trip.findMany({ where: { stops: { path: '[0]', in: ['a', null] } } });
+  // The whole-value form still takes the column's type.
+  await edb.trip.findMany({ where: { pickup: { equals: { area: 'x', lat: 1 } } } });
+  // ✗ an object is not a value at a path
+  // @ts-expect-error
+  await edb.trip.findMany({ where: { pickup: { path: 'area', equals: { area: 'x' } } } });
+  // A typed WhereInput also rejects unknown keys (a findMany literal is
+  // inferred through a generic, which skips excess-property checks).
+  const tripFields = { note: f.string().optional(), pickup: f.json<Place>() };
+  type TripWhere = WhereInput<typeof tripFields>;
+  // ✗ a path filter on a plain string column
+  // @ts-expect-error
+  const _w1: TripWhere = { note: { path: 'a', equals: 'x' } };
+  // ✗ an operator paths do not support
+  // @ts-expect-error
+  const _w2: TripWhere = { pickup: { path: 'area', startsWith: 'I' } };
+  await edb.trip.upsert({
+    where: { owner_kind: { owner: 'o', kind: 'k' } },
+    create: { id: 't', owner: 'o', kind: 'k', pickup: { area: 'a', lat: 1 } },
+    update: {},
+  });
+}
+void _jsonPathAndIndexUniqueTyping;
+
+// =============================================================================
 // Summary
 // =============================================================================
 //
 // Section A: 19 typed assertions hold (incl. select/include exclusivity).
 // Section B: 3 documented loose surfaces (escape hatches, not bugs).
 // Section C: 5 assertions — a custom consumer schema is fully typed end to end.
+// Section E: json path filters on typed json columns; index-declared composite unique.
 //
 // To see a specific bad call rejected, copy any commented `@ts-expect-error`
 // line into your IDE — TypeScript will surface the actual error message.

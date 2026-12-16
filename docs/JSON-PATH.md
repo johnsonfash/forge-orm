@@ -78,6 +78,25 @@ array elements correctly).
 
 ---
 
+## Types
+
+A path filter type-checks on a typed column (`f.json<T>()`, embeds,
+lists). The operand is a value at the path, not the column's type, so it
+is typed as a JSON scalar: `equals` / `not` take a string, number,
+boolean or `null`; `in` a list of them; `lt` / `lte` / `gt` / `gte` a
+number or string; `contains` a string; `has` any value.
+
+```ts
+const Trip = model('trips', { id: f.id(), pickup: f.json<{ area: string; lat: number }>() });
+db.trip.findMany({ where: { pickup: { path: 'area', not: '' } } });   // ok
+db.trip.findMany({ where: { pickup: { equals: { area: 'Yaba', lat: 6.5 } } } }); // whole value: T
+```
+
+Before 3.0.1 the column's filter took only the whole value, so
+`{ path: 'area', not: '' }` failed `tsc` ("string is not assignable to
+…") and needed a cast. A `path` filter on a non-container column (a
+`string`, an `int`) is a type error, as it is a runtime error.
+
 ## Ignoring case inside a path
 
 `mode: 'insensitive'` works on path `contains`, `equals`, `not` and `in`, in

@@ -623,13 +623,36 @@ type ScalarFilterFor<T, NN = NonNullable<T>, N = [null] extends [T] ? null : nev
             ? ListFilter<U>
             : { equals?: T; not?: T; in?: T[]; notIn?: T[] };
 
+type JsonScalar = string | number | boolean;
+
+// A filter on one value inside a json / embed / list column:
+// `{ meta: { path: 'profile.age', gte: 18 } }`. The operand is a value at
+// the path, not the column's whole type, so it is typed as a JSON scalar.
+type JsonPathFilter = {
+  path: string | readonly (string | number)[];
+  equals?: JsonScalar | null;
+  not?: JsonScalar | null;
+  in?: (JsonScalar | null)[];
+  lt?: number | string;
+  lte?: number | string;
+  gt?: number | string;
+  gte?: number | string;
+  contains?: string;
+  has?: unknown;
+  mode?: 'default' | 'insensitive';
+};
+
+type PathFilterFor<X> = X extends Field<any, infer K>
+  ? K extends 'json' | 'embed' | 'embedMany' | 'stringArray' | 'intArray' ? JsonPathFilter : never
+  : never;
+
 // WhereInput — autocompletes scalar field names + AND/OR/NOT. The
 // `[k: string]: any` fallback accepts composite-unique synthetic keys (e.g.
 // `user_profile_id_comment_id` for `@@unique([...])` lookups) and Mongo-native
 // operators (`$or`, `$and`). Trade-off: field-name typos aren't caught, but real
 // fields still autocomplete.
 export type WhereInput<F extends Record<string, Field<any, any>>> = {
-  [K in keyof F]?: _InputVal<F[K]> | ScalarFilterFor<_Val<F[K]>> | null;
+  [K in keyof F]?: _InputVal<F[K]> | ScalarFilterFor<_Val<F[K]>> | PathFilterFor<F[K]> | null;
 } & {
   AND?: WhereInput<F> | WhereInput<F>[];
   OR?: WhereInput<F>[];
