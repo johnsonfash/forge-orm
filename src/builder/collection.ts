@@ -1,6 +1,6 @@
 import type { ClientSession, Collection, Document } from 'mongodb';
 import { assertKnownArgs, FIND_ARGS } from '../ir/build/paging';
-import { checkCreateRow } from '../ir/build/value-check';
+import { checkCreateRow, withDateValues } from '../ir/build/value-check';
 import { objectIdHex } from '../object-id';
 // Use the WebCrypto global — present in browsers, Node 16+, Deno, Bun, Workers.
 // Falls back to a Math.random v4 layout only if WebCrypto is missing entirely
@@ -736,7 +736,7 @@ export class CollectionWrapper<
     const mk = this._modelKey();
     await this._resolveOwning(splits);
     const rows = splits.map((sp) => {
-      const row = this._fillAutoId(sp.scalar);
+      const row = withDateValues(this.model, this._fillAutoId(sp.scalar));
       checkCreateRow(this.model, row);
       return this.adapter.coerceInbound(this.model, row);
     });
@@ -879,7 +879,7 @@ export class CollectionWrapper<
     if (!Array.isArray(args.data) || args.data.length === 0) return { count: 0 };
     const mk = this._modelKey();
     const rows = args.data.map((d) => {
-      const row = this._fillAutoId(d);
+      const row = withDateValues(this.model, this._fillAutoId(d));
       checkCreateRow(this.model, row);
       return this.adapter.coerceInbound(this.model, row);
     });
@@ -1208,7 +1208,7 @@ export class CollectionWrapper<
     // Build a coerced create payload for $setOnInsert. The compile-from-ir
     // layer applies defaults; we only need to pre-coerce here so user-supplied
     // ids/dates become BSON types before going through Mongo's BSON.
-    const createRow = this._fillAutoId(args.create);
+    const createRow = withDateValues(this.model, this._fillAutoId(args.create));
     checkCreateRow(this.model, createRow);
     const createCoerced = this.adapter.coerceInbound(this.model, createRow);
     const node = this._coerceUpdateSet(buildUpdate(

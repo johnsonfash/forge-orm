@@ -143,6 +143,11 @@ function unwrapBlobs(row: Record<string, unknown>): Record<string, unknown> {
       // DuckDBListValue `{ items }`, not an array.
       copy ??= { ...row };
       copy[k] = listItems(v);
+    } else if (isTimestampValue(v)) {
+      // A TIMESTAMP / TIMESTAMPTZ column reads back as a DuckDB value object
+      // (`{ micros }`), not a Date as on every other dialect.
+      copy ??= { ...row };
+      copy[k] = new Date(Number((v as { micros: bigint }).micros / BigInt(1000)));
     } else if (isUuidValue(v)) {
       // A UUID column reads back as a DuckDBUUIDValue (a hugeint wrapper),
       // not the text every other dialect returns, so `create` handed back
@@ -158,6 +163,11 @@ function isListValue(v: unknown): v is { items: unknown[] } {
   // By class, so a JSON value that happens to be `{ items: [...] }` is left alone.
   return v !== null && typeof v === 'object' && (v as object).constructor?.name === 'DuckDBListValue'
     && Array.isArray((v as { items?: unknown }).items);
+}
+
+function isTimestampValue(v: unknown): boolean {
+  const n = v !== null && typeof v === 'object' ? (v as object).constructor?.name : undefined;
+  return (n === 'DuckDBTimestampTZValue' || n === 'DuckDBTimestampValue') && typeof (v as { micros?: unknown }).micros === 'bigint';
 }
 
 function isUuidValue(v: unknown): boolean {

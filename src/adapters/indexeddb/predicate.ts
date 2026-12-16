@@ -115,11 +115,17 @@ function walkPath(root: unknown, parts: string[]): unknown {
   return cur;
 }
 
+// Realm-safe: a Date read back through structured clone may come from
+// another realm, where `instanceof Date` is false.
+function isDateV(v: unknown): v is Date {
+  return Object.prototype.toString.call(v) === '[object Date]';
+}
+
 function eqValue(a: unknown, b: unknown, ci?: boolean): boolean {
   if (a === b) return true;
   if (a == null || b == null) return a == b;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
-  if (a instanceof Date && typeof b === 'string') return a.getTime() === Date.parse(b);
+  if (isDateV(a) && isDateV(b)) return a.getTime() === b.getTime();
+  if (isDateV(a) && typeof b === 'string') return a.getTime() === Date.parse(b);
   if (typeof a === 'string' && typeof b === 'string' && ci) return a.toLowerCase() === b.toLowerCase();
   // A whole json / list value: equal when the structure is (it compared
   // object identity, so it never matched).
@@ -136,8 +142,8 @@ function cmp(a: unknown, b: unknown): number {
   if (a == null && b == null) return 0;
   if (a == null) return -1;
   if (b == null) return 1;
-  if (a instanceof Date && b instanceof Date) return a.getTime() - b.getTime();
-  if (a instanceof Date && typeof b === 'string') return a.getTime() - Date.parse(b);
+  if (isDateV(a) && isDateV(b)) return a.getTime() - b.getTime();
+  if (isDateV(a) && typeof b === 'string') return a.getTime() - Date.parse(b);
   if (typeof a === 'number' && typeof b === 'number') return a - b;
   if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
   return 0;

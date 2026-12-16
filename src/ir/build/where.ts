@@ -1,3 +1,4 @@
+import { toDateValue } from './value-check';
 import type { ModelDef } from '../../schema/types';
 import type { WhereTree, WhereOp } from '../types';
 import { isColRef, colRefField } from '../../col';
@@ -479,7 +480,7 @@ export function buildWhereTree(
       if (kind === 'bool' && value !== null && typeof value !== 'boolean') {
         throw new Error(`[forge] where.${key} on '${model.collection}' is a boolean; got ${JSON.stringify(value)}.`);
       }
-      children.push({ kind: 'leaf', field: key, op: 'eq', value });
+      children.push({ kind: 'leaf', field: key, op: 'eq', value: toDateValue(model, key, value) });
     }
   }
 
@@ -553,7 +554,7 @@ function buildOperatorLeaves(
       kind: 'leaf',
       field,
       op: irOp,
-      value: operand,
+      value: Array.isArray(operand) ? operand.map((x) => toDateValue(model, field, x)) : toDateValue(model, field, operand),
       caseInsensitive: insensitive || undefined,
     });
   }

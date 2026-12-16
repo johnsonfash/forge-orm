@@ -57,3 +57,38 @@ export function checkCreateRow(model: ModelDef<any>, row: Record<string, unknown
     }
   }
 }
+
+/**
+ * A dateTime value as a Date. A string is parsed (an ISO date-only string is
+ * UTC midnight, as JavaScript reads it); an Invalid Date, an unparseable
+ * string or a number throws. Each database used to take the raw value its
+ * own way: SQLite compared the text (`'…00Z'` sorted before `'…00.123Z'`),
+ * Postgres / MySQL / DuckDB read a date-only string in the session time
+ * zone, and MongoDB stored an Invalid Date (or the number 0) as 1970.
+ */
+export function toDateValue(model: ModelDef<any>, key: string, v: unknown): unknown {
+  const fd = model.fields?.[key] as FieldDef | undefined;
+  if (fd?.kind !== 'dateTime' || v == null) return v;
+  const where = `'${model.collection}.${key}'`;
+  if (Object.prototype.toString.call(v) === '[object Date]') {
+    if (Number.isNaN((v as Date).getTime())) throw new Error(`[forge] ${where}: Invalid Date.`);
+    return v;
+  }
+  if (typeof v === 'string') {
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) throw new Error(`[forge] ${where}: ${JSON.stringify(v)} is not a date.`);
+    return d;
+  }
+  if (typeof v === 'object') return v; // an operator / marker object; checked elsewhere
+  throw new Error(`[forge] ${where} takes a Date or an ISO date string, got ${typeof v} ${String(v)}.`);
+}
+
+/** The same for every dateTime value of a row; returns a new row. */
+export function withDateValues(model: ModelDef<any>, row: Record<string, unknown>): Record<string, unknown> {
+  let out = row;
+  for (const k of Object.keys(row)) {
+    const v = toDateValue(model, k, row[k]);
+    if (v !== row[k]) { if (out === row) out = { ...row }; out[k] = v; }
+  }
+  return out;
+}

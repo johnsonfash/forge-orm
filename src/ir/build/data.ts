@@ -1,4 +1,4 @@
-import { checkFieldValue } from './value-check';
+import { checkFieldValue, toDateValue } from './value-check';
 import type { ModelDef } from '../../schema/types';
 import type { UpdateNode } from '../types';
 import { isBytesInput } from '../../bytes';
@@ -204,7 +204,10 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
     // Bare assignment (covers value === null too, used to clear an FK).
     (out.set ??= {})[key] = v;
   }
-  for (const [k, v] of Object.entries(out.set ?? {})) checkFieldValue(model, k, v);
+  for (const [k, v] of Object.entries(out.set ?? {})) {
+    checkFieldValue(model, k, v);
+    out.set![k] = toDateValue(model, k, v);
+  }
   return out;
 }
 

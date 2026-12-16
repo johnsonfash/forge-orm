@@ -181,6 +181,15 @@ MongoDB-only and was ignored elsewhere, so the call meant as "show me"
 created and altered tables on Postgres and SQLite. It throws on SQL now;
 use `db.$diff()` for the read-only report. Tests: `migrate-dryrun.spec.ts`.
 
+**Fixed: dates meant different instants per database.** A string in a
+`where` or a write is now parsed into a `Date` first, so SQLite no longer
+compares text (`gte: '…:00Z'` missed `'…:00.123Z'`), a date-only string is
+UTC midnight everywhere (Postgres / MySQL / DuckDB used the session zone),
+and an Invalid Date, an unparseable string or a number throws (MongoDB
+stored 1970). DuckDB reads back `Date`s instead of `{ micros }` objects.
+*Breaking:* `where` / `data` date values that are numbers or unparseable
+strings now throw. Tests: `date-values.spec.ts`.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and

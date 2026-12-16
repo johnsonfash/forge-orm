@@ -103,6 +103,19 @@ solve them with what forge actually ships.
 
 ---
 
+### What a `dateTime` value may be (2026-12)
+
+A `Date`, or a string `new Date(…)` can parse. forge turns a string into a
+`Date` before the query, in `where` and in writes, so every database
+compares the same instant: an ISO string with an offset, without
+milliseconds, or date-only (`'2026-03-02'` is UTC midnight, as JavaScript
+reads it). An Invalid Date, an unparseable string or a number throws.
+Before, SQLite compared the raw text (`'…00Z'` sorted before `'…00.123Z'`),
+Postgres / MySQL / DuckDB read a date-only string in the session time zone,
+MongoDB stored an Invalid Date or `0` as 1970, and DuckDB read back a value
+object instead of a `Date`. Rows SQLite stored from a string with an offset
+by an older forge keep that text; rewrite them once if you compare on them.
+
 ## JS `Date` — UTC instant, timezone-naive (it lies)
 
 A primer on `Date` itself. The single source of every date bug worth
