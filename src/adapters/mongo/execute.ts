@@ -1,5 +1,5 @@
 import type { ClientSession, Db, Document } from 'mongodb';
-import { groupRowShaper } from '../../ir/group-rows';
+import { aggValue, groupRowShaper } from '../../ir/group-rows';
 import { getDefaultClient } from './client';
 import type {
   CountNode,
@@ -953,7 +953,7 @@ async function applyRelationAggs(rows: any[], parentModel: ModelDef<any>, aggs: 
       const grouped = await mongoDb(opts).collection(targetModel.collection)
         .aggregate(stages, opts.session ? { session: opts.session } : undefined).toArray();
       // A sum over no values is null here as on SQL, not $sum's 0.
-      for (const g of grouped) byFk.set(stringKey(g._id), g.n ? g.v : null);
+      for (const g of grouped) byFk.set(stringKey(g._id), g.n ? aggValue(a.bucket, a.kind, g.v) : null);
     }
     for (const row of rows) (row[a.bucket] ??= {})[a.name] = byFk.get(stringKey(row[rel.refs])) ?? null;
   }

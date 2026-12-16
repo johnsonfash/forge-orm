@@ -75,13 +75,18 @@ type KeyOut<F, B> =
 type FieldOf<F, K, S> = S extends { field: infer X } ? X : K;
 type MinMaxOut<F, K, S> = FieldOf<F, K, S> extends Cols<F> ? Val<F[FieldOf<F, K, S>]> | null : unknown;
 
+// A decimal column's sum / average is its exact text (Prisma: Decimal).
+type SumOut<F, K, S> = FieldOf<F, K, S> extends Cols<F>
+  ? (F[FieldOf<F, K, S>] extends Field<any, 'decimal'> ? string : number) | null
+  : number | null;
+
 type BucketOut<F, A, B extends string> =
   A extends { [P in B]: infer Req }
     ? Req extends object
       ? { [P in B]: Simplify<{
           -readonly [K in keyof Req as Req[K] extends false | undefined ? never : K]:
             B extends '_count' ? number :
-            B extends '_sum' | '_avg' ? number | null :
+            B extends '_sum' | '_avg' ? SumOut<F, K, Req[K]> :
             MinMaxOut<F, K, Req[K]>
         }> }
       : {}

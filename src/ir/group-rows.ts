@@ -52,10 +52,22 @@ export function aggValue(bucket: string, kind: string | undefined, v: unknown): 
   const minMax = bucket === '_min' || bucket === '_max';
   if (minMax && kind === 'dateTime') return toDate(v);
   if (minMax && !NUMERIC_KINDS.has(kind ?? '')) return v;
+  // A decimal column's sum / avg / min / max is its exact text, as its values
+  // are read back (Prisma returns a Decimal). A Number would round
+  // 12345678901234567.89. Counts stay numbers.
+  if (kind === 'decimal' && bucket !== '_count') return decimalText(v);
   if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : v;
   if (typeof v === 'string' && /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(v)) return Number(v);
   // MongoDB's Decimal128 and DuckDB's decimal value (a decimal column).
   if (typeof v === 'object' && ((v as any)._bsontype === 'Decimal128' || 'scale' in (v as object))) return Number(String(v));
+  return v;
+}
+
+function decimalText(v: unknown): unknown {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'bigint') return String(v);
+  // MongoDB's Decimal128 and DuckDB's decimal value.
+  if (typeof v === 'object' && v && ((v as any)._bsontype === 'Decimal128' || 'scale' in (v as object))) return String(v);
   return v;
 }
 

@@ -67,9 +67,33 @@ describe.each(engines)('decimal values on %s', (name, open) => {
     }
     expect((await db.item.findMany({ orderBy: { dec: 'asc' } })).map((r: any) => r.id)).toEqual(['a', 'b', 'c']);
     expect((await db.item.findMany({ where: { dec: { gt: '5' } }, orderBy: { id: 'asc' } })).map((r: any) => r.id)).toEqual(['b', 'c']);
-    const agg = await db.item.aggregate({ _sum: { money: true }, _max: { dec: true } });
-    expect(agg._sum.money).toBeCloseTo(100.4, 6);
-    expect(agg._max.dec).toBe(10);
+    const agg = await db.item.aggregate({ _sum: { money: true }, _max: { dec: true }, _count: { money: true } });
+    expect(typeof agg._sum.money).toBe('string');
+    expect(Number(agg._sum.money)).toBeCloseTo(100.4, 6);
+    expect(agg._max.dec).toEqual(expect.any(String));
+    expect(Number(agg._max.dec)).toBe(10);
+    expect(agg._count.money).toBe(3);
+  });
+
+  it('sums and averages wide decimals as exact text', async () => {
+    // SQLite stores a decimal as a double (DECIMAL.md), so only the type is checked there.
+    if (!live || name === 'indexeddb') return;
+    const db = live.db;
+    await db.item.create({ data: { id: 'w1', dec: '12345678901234567.89' } });
+    await db.item.create({ data: { id: 'w2', dec: '0.01' } });
+    try {
+      const where = { id: { in: ['w1', 'w2'] } };
+      const agg = await db.item.aggregate({ where, _sum: { dec: true }, _avg: { dec: true }, _min: { dec: true } });
+      for (const v of [agg._sum.dec, agg._avg.dec, agg._min.dec]) expect(typeof v).toBe('string');
+      const groups = await db.item.groupBy({ by: ['id'], where, _sum: { dec: true }, orderBy: { id: 'asc' } });
+      expect(typeof groups[0]._sum.dec).toBe('string');
+      if (name === 'sqlite') return;
+      expect(agg._sum.dec).toMatch(/^12345678901234567\.90*$/);
+      expect(Number(agg._min.dec)).toBe(0.01);
+      expect(groups[0]._sum.dec).toMatch(/^12345678901234567\.890*$/);
+    } finally {
+      await db.item.deleteMany({ where: { id: { in: ['w1', 'w2'] } } });
+    }
   });
 
   it('increments exactly', async () => {
