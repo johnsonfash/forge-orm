@@ -471,9 +471,9 @@ export async function executeUpdate(
       if (!r || (still && !safeTest(still, r))) continue;
       let patch: Record<string, unknown> = { ...r };
       if (node.set) Object.assign(patch, node.set);
-      if (node.increment) for (const [f, v] of Object.entries(node.increment)) patch[f] = ((patch[f] as number) ?? 0) + v;
-      if (node.multiply) for (const [f, v] of Object.entries(node.multiply)) patch[f] = ((patch[f] as number) ?? 0) * v;
-      if (node.divide) for (const [f, v] of Object.entries(node.divide)) patch[f] = ((patch[f] as number) ?? 0) / v;
+      if (node.increment) for (const [f, v] of Object.entries(node.increment)) patch[f] = arith(patch[f], v, '+');
+      if (node.multiply) for (const [f, v] of Object.entries(node.multiply)) patch[f] = arith(patch[f], v, '*');
+      if (node.divide) for (const [f, v] of Object.entries(node.divide)) patch[f] = arith(patch[f], v, '/');
       if (node.max) for (const [f, v] of Object.entries(node.max)) {
         const cur = patch[f] as number | undefined;
         patch[f] = cur == null || cur < v ? v : cur;
@@ -670,4 +670,17 @@ function havingHolds(v: unknown, ops: Record<string, unknown>): boolean {
     if (!ok) return false;
   }
   return true;
+}
+
+// Numeric update ops in JS. A bigint operand (a bigint column) keeps the
+// arithmetic in BigInt; mixing it with a stored number threw "Cannot mix
+// BigInt and other types".
+function arith(cur: unknown, v: number | bigint, op: '+' | '*' | '/'): number | bigint {
+  if (typeof v === 'bigint' || typeof cur === 'bigint') {
+    const a = cur == null ? BigInt(0) : BigInt(cur as any);
+    const b = BigInt(v as any);
+    return op === '+' ? a + b : op === '*' ? a * b : a / b;
+  }
+  const a = cur == null ? 0 : Number(cur);
+  return op === '+' ? a + v : op === '*' ? a * v : a / v;
 }

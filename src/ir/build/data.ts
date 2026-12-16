@@ -11,13 +11,13 @@ import { isBytesInput } from '../../bytes';
 
 export interface UpdateDataFragment {
   set?: Record<string, any>;
-  increment?: Record<string, number>;
-  multiply?: Record<string, number>;
-  divide?: Record<string, number>;
+  increment?: Record<string, number | bigint>;
+  multiply?: Record<string, number | bigint>;
+  divide?: Record<string, number | bigint>;
   /** Clamp upwards: write the value only when it exceeds what is stored. */
-  max?: Record<string, number>;
+  max?: Record<string, number | bigint>;
   /** Clamp downwards. */
-  min?: Record<string, number>;
+  min?: Record<string, number | bigint>;
   push?: Record<string, any>;
   /** `push: { each, slice }` — keep the first (n > 0) or last (n < 0) n after appending. */
   pushSlice?: Record<string, number>;
@@ -70,6 +70,17 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
       const kind = (model.fields?.[key] as any)?.kind;
       const scalar = kind !== undefined && SCALAR_KINDS.has(kind);
       const opKeys = UPDATE_OPS.filter((op) => op in v);
+      // On a column that takes object values (json, embed, lists) an object
+      // is an operator only when it is exactly one operator key; anything
+      // else is the value itself. `{ min: 1, max: 10 }` stored into a json
+      // column used to run as a clamp and write 10.
+      if (!scalar && !(opKeys.length === 1 && Object.keys(v).length === 1)) {
+        (out.set ??= {})[key] = v;
+        continue;
+      }
+      // Prisma: an operator given `undefined` is no change at all. `{ set:
+      // undefined }` used to write NULL, `{ increment: undefined }` NaN.
+      if (opKeys.length === 1 && Object.keys(v).length === 1 && v[opKeys[0]] === undefined) continue;
 
       if (scalar) {
         // On a scalar column an object value can only mean an operator, so
@@ -115,15 +126,16 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
         continue;
       }
       if ('increment' in v) {
-        (out.increment ??= {})[key] = Number(v.increment);
+        (out.increment ??= {})[key] = numOperand(model, key, kind, 'increment', v.increment);
         continue;
       }
       if ('decrement' in v) {
-        (out.increment ??= {})[key] = -Number(v.decrement);
+        const d = numOperand(model, key, kind, 'decrement', v.decrement);
+        (out.increment ??= {})[key] = -d;
         continue;
       }
       if ('multiply' in v) {
-        (out.multiply ??= {})[key] = Number(v.multiply);
+        (out.multiply ??= {})[key] = numOperand(model, key, kind, 'multiply', v.multiply);
         continue;
       }
       if ('divide' in v) {
@@ -133,19 +145,19 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
         // so an exact `decimal` money column drifted on every update and an
         // `int` column rounded. Every SQL dialect divides natively; Mongo
         // gets a real $divide via a pipeline update.
-        const by = Number(v.divide);
-        if (by === 0) {
+        const by = numOperand(model, key, kind, 'divide', v.divide);
+        if (by === 0 || by === BigInt(0)) {
           throw new Error(`[forge] update.${key}.divide: cannot divide by zero`);
         }
         (out.divide ??= {})[key] = by;
         continue;
       }
       if ('max' in v) {
-        (out.max ??= {})[key] = Number(v.max);
+        (out.max ??= {})[key] = numOperand(model, key, kind, 'max', v.max);
         continue;
       }
       if ('min' in v) {
-        (out.min ??= {})[key] = Number(v.min);
+        (out.min ??= {})[key] = numOperand(model, key, kind, 'min', v.min);
         continue;
       }
       if ('push' in v) {
@@ -181,8 +193,9 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
         (out.pull ??= {})[key] = v.pull;
         continue;
       }
-      if ('unset' in v && v.unset === true) {
-        (out.unset ??= []).push(key);
+      if ('unset' in v) {
+        if (v.unset === true) (out.unset ??= []).push(key);
+        else if (v.unset !== false) throw new Error(`[forge] update.${key}.unset must be true or false.`);
         continue;
       }
     }
@@ -191,6 +204,33 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
     (out.set ??= {})[key] = v;
   }
   return out;
+}
+
+/**
+ * The operand of a numeric update op. A bigint column keeps it a bigint (a
+ * Number() conversion rounded past 2^53); an int column takes integers only,
+ * as in Prisma; anything that is not a finite number throws instead of
+ * writing NaN / NULL.
+ */
+function numOperand(model: ModelDef<any>, key: string, kind: string | undefined, op: string, raw: unknown): number | bigint {
+  const where = `'${model.collection}.${key}'`;
+  if (kind === 'bigint') {
+    if (typeof raw === 'bigint') return raw;
+    if (typeof raw === 'number' && Number.isSafeInteger(raw)) return BigInt(raw);
+    if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) return BigInt(raw.trim());
+    throw new Error(`[forge] update ${where}.${op} needs an integer (number, bigint or digit string), got ${String(raw)}.`);
+  }
+  const n = typeof raw === 'number' ? raw
+    : typeof raw === 'bigint' ? Number(raw)
+    : typeof raw === 'string' && raw.trim() !== '' ? Number(raw)
+    : NaN;
+  if (!Number.isFinite(n)) {
+    throw new Error(`[forge] update ${where}.${op} needs a finite number, got ${typeof raw === 'string' ? JSON.stringify(raw) : String(raw)}.`);
+  }
+  if (kind === 'int' && !Number.isInteger(n)) {
+    throw new Error(`[forge] update ${where}.${op} needs an integer for an int column, got ${n}.`);
+  }
+  return n;
 }
 
 /** `push: { each: [...], slice? }` — an object holding only those keys, `each` a list. */

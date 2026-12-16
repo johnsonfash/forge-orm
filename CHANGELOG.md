@@ -61,6 +61,25 @@ transaction, or inside the next caller's and rolled back with it. It throws
 `Transaction already closed` now, as Prisma does. Tests:
 `tx-isolation.spec.ts`.
 
+**Fixed: a json value whose keys looked like operators was run as one.**
+`update({ data: { meta: { min: 1, max: 10 } } })` on a json column ran a
+clamp and stored `10`; `{ set: 'x', y: 1 }` stored `'x'`, `{ unset: true, a: 1 }`
+cleared the column, `{ push: 1, tag: 'x' }` made a list. On a json, embed or
+list column an object is now an operator only when it is exactly one
+operator key; anything else is stored as given. (To store a one-key object
+named like an operator, wrap it: `{ set: { min: 1 } }`.) Tests:
+`update-data-values.spec.ts`.
+
+**Fixed: bad update operands.** `{ set: undefined }` wrote NULL and
+`{ increment: undefined }` / `'abc'` wrote NaN or NULL (MongoDB, IndexedDB)
+or failed with a driver error; an operator given `undefined` is now no change,
+as in Prisma, and a non-numeric operand throws. An int column rejects a
+fractional operand (`increment: 1.7` stored 6.7 on SQLite, MongoDB and
+IndexedDB and rounded on MySQL/DuckDB). A bigint operand stays a bigint
+(`Number()` rounded past 2^53 everywhere; IndexedDB threw "Cannot mix
+BigInt"). `{ unset: false }` is no change instead of storing the object.
+Tests: `update-data-values.spec.ts`.
+
 From a second review by a consuming app (Elevation), which audited its 99 raw
 SQL calls against forge. The bugs below were found by reading forge's code;
 each now has a test that failed before the fix.

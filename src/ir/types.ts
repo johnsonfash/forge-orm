@@ -79,11 +79,11 @@ export interface UpdateNode {
   model: string;
   where: WhereTree;
   set?: Record<string, any>;
-  increment?: Record<string, number>;
-  multiply?: Record<string, number>;
-  divide?: Record<string, number>;
-  max?: Record<string, number>;
-  min?: Record<string, number>;
+  increment?: Record<string, number | bigint>;
+  multiply?: Record<string, number | bigint>;
+  divide?: Record<string, number | bigint>;
+  max?: Record<string, number | bigint>;
+  min?: Record<string, number | bigint>;
   push?: Record<string, any>;
   addToSet?: Record<string, any>;
   pull?: Record<string, any>;
