@@ -20,6 +20,8 @@
 
 </div>
 
+> **Upgrading from 2.x?** 3.0.0 has breaking changes and security fixes (SQL and MongoDB injection through request values). Read **[docs/UPGRADING.md](https://github.com/johnsonfash/forge-orm/blob/main/docs/UPGRADING.md)** before you bump.
+
 ---
 
 A small, Prisma-shaped data layer for **MongoDB, PostgreSQL, MySQL, SQLite,

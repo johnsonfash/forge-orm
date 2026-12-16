@@ -4,7 +4,22 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
-## Unreleased
+## 3.0.0 — 2026-12-16
+
+### Breaking changes — read docs/UPGRADING.md
+
+3.0 refuses input that 2.x silently accepted or got wrong, and closes two
+injection holes. Upgrade, then work through the checklist in
+[docs/UPGRADING.md](docs/UPGRADING.md). In short: upsert `where` must pin a
+fully unique key; null / missing required fields throw `P2011` and values
+must fit their column (enum `P2004`); `not` / `notIn` / `NOT` skip null
+fields on MongoDB and IndexedDB; `OR: []` matches nothing; `take` / `skip`
+must be whole numbers 0 or more and `count` honours them; unknown
+arguments, keys and fields throw; `$`-keys in `where` / `cursor` and
+hand-built `__forgeSql` objects are rejected; decimals are `Decimal128` on
+MongoDB, read back as strings, and get new default column types on MySQL /
+SQL Server / DuckDB; nested writes that were skipped now run or throw;
+`$migrate({ dryRun: true })` throws on SQL.
 
 ### Hostile audit fixes (2026-12-16)
 

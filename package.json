@@ -114,6 +114,7 @@
     "dist",
     "README.md",
     "CHANGELOG.md",
+    "docs/UPGRADING.md",
     "LICENSE"
   ],
   "publishConfig": {
