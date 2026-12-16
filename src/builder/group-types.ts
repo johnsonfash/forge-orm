@@ -56,6 +56,14 @@ export interface GroupByArgs<F extends Record<string, Field<any, any>>> extends 
   skip?: number; offset?: number;
 }
 
+// A bucket entry set to true names a column (or `_all`); any other name
+// must be a named aggregate object. The index signature above lets any
+// name through, so `_count: { not_a_field: true }` type-checked.
+type CheckBucket<F, Bk> = { [K in keyof Bk]: K extends Cols<F> | '_all' ? Bk[K] : Bk[K] extends boolean ? never : Bk[K] };
+export type CheckAggs<F, A> = {
+  [B in '_count' | '_sum' | '_avg' | '_min' | '_max' as B extends keyof A ? B : never]: B extends keyof A ? CheckBucket<F, A[B]> : never
+};
+
 type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;
 type Simplify<T> = { -readonly [K in keyof T]: T[K] } & {};
 

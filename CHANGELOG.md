@@ -143,6 +143,10 @@ IndexedDB, as on SQL. *Breaking (MongoDB):* `{ field: { not: x } }` no
 longer returns documents where `field` is null or missing.
 Tests: `null-filters.spec.ts`.
 
+**Fixed (types): `groupBy` / `aggregate` accepted `_count: { not_a_field: true }`.**
+A bucket entry set to `true` must name a column (or `_all`); other names
+must be named-aggregate objects. `forge:typesafety` passes again.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and
