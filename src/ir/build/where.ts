@@ -152,6 +152,11 @@ export function unknownTargetError(model: ModelDef<any>, relation: string, targe
   );
 }
 
+/** The columns of the composite unique named `key` (`a_b` for `uniques: [['a','b']]`). */
+export function compositeUnique(model: ModelDef<any>, key: string): string[] | undefined {
+  return (model.uniques ?? []).find((cols) => cols.length > 1 && cols.join('_') === key);
+}
+
 export function buildWhereTree(
   model: ModelDef<any>,
   where: any,
@@ -238,6 +243,21 @@ export function buildWhereTree(
             jsonPath: { path, subOp: 'eq' },
           });
         }
+        continue;
+      }
+    }
+
+    // Composite unique selector `{ a_b: { a, b } }` (Prisma's @@unique
+    // input), as documented for upsert / findUnique.
+    if (!model.fields?.[key] && !relations[key] && isPlainObject(value)) {
+      const cols = compositeUnique(model, key);
+      if (cols) {
+        const extra = Object.keys(value).filter((k) => !cols.includes(k));
+        if (extra.length) {
+          throw new Error(`[forge] where.${key} selects the unique (${cols.join(', ')}); '${extra.join("', '")}' is not part of it.`);
+        }
+        const inner = buildWhereTree(model, value, schema);
+        if (inner) children.push(inner);
         continue;
       }
     }

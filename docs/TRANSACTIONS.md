@@ -233,6 +233,19 @@ register the same schema in both — see
 
 ---
 
+### A tx handle dies with its transaction
+
+Once `$transaction` resolves or rejects, its `tx` handle (and any
+`tx.<model>` taken from it) throws `Transaction already closed` on use,
+as in Prisma. A kept handle used to write on the released connection:
+outside any transaction on Postgres and MySQL, or inside whichever
+transaction picked that pooled connection up next, rolling back with
+it. Work still running after the callback returned (an unawaited
+promise) no longer sees the finished transaction as its ambient
+session either; it runs on its own.
+
+---
+
 ## Array form
 
 The second call shape is an array, and as of 2.19.0 it holds
@@ -433,14 +446,15 @@ single writer.
 callback is genuinely atomic: `BEGIN`, the statements, `COMMIT` or
 `ROLLBACK`, all on the one connection. What the shared connection cannot
 give you is isolation from work happening *outside* the callback at the
-same time. A write issued concurrently — another request, a timer, an
-unawaited promise — goes down the same connection, lands inside the open
-`BEGIN`, and rolls back with it if the transaction fails, even though it
-was never part of it. Two overlapping `$transaction` calls collide for
-the same reason: the second `BEGIN` arrives while the first is open. So
-treat a SQLite transaction as correct but not concurrent-safe, and keep
-one writer at a time. The same is true of DuckDB and of PGlite, which
-are also one connection per process.
+same time — so forge serialises it. On Node, a statement that carries no
+session (it was not issued from inside the callback) waits until the
+open transaction commits or rolls back, then runs; it is never swept
+into the `BEGIN` and rolled back with it, as it used to be. Two
+overlapping `$transaction` calls queue the same way. In a browser there
+is no async context to tell the callback's statements from anyone
+else's, so there a concurrent write still joins the open transaction:
+keep one writer at a time there. PGlite is also one connection per
+process and is not gated.
 
 This is also why forge's transaction regression suite
 (`regression-transactions.ts`) runs on **PGlite** and not on SQLite. A
@@ -478,10 +492,9 @@ or rolls back. DuckDB serialises writes per-process — there's only ever
 one writer at a time — so deadlocks don't exist but contention shows up
 as wait time, not retry errors.
 
-The connection is the process's one connection, so the SQLite caveat
-above applies verbatim: sequential work in the callback is atomic, and
-concurrent work outside it joins the same `BEGIN` and rolls back with
-it.
+The connection is the process's one connection, so the SQLite notes
+above apply verbatim: sequential work in the callback is atomic, and on
+Node concurrent work outside it waits for the transaction to finish.
 
 DuckDB has **no `SAVEPOINT` support**. See
 [Savepoints](#savepoints-and-nested-transaction) for what that means

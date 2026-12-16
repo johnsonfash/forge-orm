@@ -438,6 +438,12 @@ function makeDb(
   // Falls back to the live global proxy when no schema was passed to createDb.
   const models: any = runtime.models ?? schema;
 
+  // Raw SQL on the root handle inside a $transaction callback joins it, like
+  // the model calls do.
+  const rawOpts = () => {
+    const session = currentSession(adapter);
+    return session === undefined ? undefined : { session };
+  };
   const root: any = new Proxy({}, {
     get: (_t, prop) => {
       if (typeof prop === 'symbol' || PROXY_PASSTHROUGH.has(prop)) return undefined;
@@ -445,8 +451,8 @@ function makeDb(
       if (key === 'adapter') return adapter;
       if (key === '$transaction') return $transaction;
       if (key === '$runCommandRaw') return $runCommandRaw;
-      if (key === '$queryRaw') return makeRawCaller((frag) => adapter.$queryRaw(frag));
-      if (key === '$executeRaw') return makeRawCaller((frag) => adapter.$executeRaw(frag));
+      if (key === '$queryRaw') return makeRawCaller((frag) => adapter.$queryRaw(frag, rawOpts()));
+      if (key === '$executeRaw') return makeRawCaller((frag) => adapter.$executeRaw(frag, rawOpts()));
       if (key === '$ping') return $ping;
       if (key === '$disconnect') return () => adapter.close();
       if (key === '$migrate') return $migrate;
@@ -764,9 +770,14 @@ function makeDb(
     // which both Mongo and PG refuse.
     if (existingTx) return runAll(existingTx);
 
-    return adapter.$transaction(async (session) =>
-      runWithSession(adapter, session, () => runAll(makeTx(session))),
-    );
+    return adapter.$transaction(async (session) => {
+      const state = { closed: false };
+      try {
+        return await runWithSession(adapter, session, () => runAll(makeTx(session, state)), state);
+      } finally {
+        state.closed = true;
+      }
+    });
   }
 
   // Dispatches through the adapter — works for both Mongo (replica-set
@@ -790,9 +801,14 @@ function makeDb(
       return Array.isArray(arg) ? runBatch(arg, tx) : arg(tx);
     }
     if (Array.isArray(arg)) return runBatch(arg);
-    return adapter.$transaction(async (session) =>
-      runWithSession(adapter, session, () => arg(makeTx(session))),
-    );
+    return adapter.$transaction(async (session) => {
+      const state = { closed: false };
+      try {
+        return await runWithSession(adapter, session, () => arg(makeTx(session, state)), state);
+      } finally {
+        state.closed = true;
+      }
+    });
   }
 
   // Runtime DDL apply for the wasm path. Lazy-imports the migrator so the
@@ -993,11 +1009,21 @@ function makeDb(
     );
   }
 
-  function makeTx(session: unknown): ForgeDb<any> {
+  // `state.closed`: the transaction has finished. Its connection is back in
+  // the pool (or in the next transaction), so a write through a kept `tx`
+  // landed outside any transaction, or inside someone else's and rolled back
+  // with it. Prisma throws "Transaction already closed"; so does this.
+  function makeTx(session: unknown, state?: { closed: boolean }): ForgeDb<any> {
     const txCache: Record<string, CollectionWrapper<any>> = {};
+    const assertOpen = () => {
+      if (state?.closed) {
+        throw new Error('[forge] Transaction already closed: this tx handle was used after its $transaction committed or rolled back. Use db outside the callback.');
+      }
+    };
     return new Proxy({} as any, {
       get: (_t, prop) => {
         if (typeof prop === 'symbol' || PROXY_PASSTHROUGH.has(prop)) return undefined;
+        assertOpen();
         const key = String(prop);
         if (key === 'adapter') return adapter;
         if (key === '$transaction') {
@@ -1006,11 +1032,11 @@ function makeDb(
           // second — which is what a repository calling $transaction
           // defensively wants to happen.
           return (a: any) => Array.isArray(a)
-            ? runWithSession(adapter, session, () => runBatch(a, makeTx(session)))
-            : runWithSession(adapter, session, () => a(makeTx(session)));
+            ? runWithSession(adapter, session, () => runBatch(a, makeTx(session, state)), state)
+            : runWithSession(adapter, session, () => a(makeTx(session, state)), state);
         }
-        if (key === '$queryRaw')   return makeRawCaller((frag) => adapter.$queryRaw(frag, { session }));
-        if (key === '$executeRaw') return makeRawCaller((frag) => adapter.$executeRaw(frag, { session }));
+        if (key === '$queryRaw')   return makeRawCaller((frag) => { assertOpen(); return adapter.$queryRaw(frag, { session }); });
+        if (key === '$executeRaw') return makeRawCaller((frag) => { assertOpen(); return adapter.$executeRaw(frag, { session }); });
         if (key === '$runCommandRaw') {
           if (adapter.kind !== 'mongo') {
             return () => Promise.reject(new Error('[forge] $runCommandRaw is Mongo-only.'));
@@ -1030,7 +1056,10 @@ function makeDb(
         if (!txCache[key]) {
           // Tx wrapper: same adapter, plus the opaque session from
           // adapter.$transaction (ClientSession / PoolClient / ...).
-          txCache[key] = new CollectionWrapper(model, session, adapter, runtime.strict, runtime.defaultIdType);
+          const w = new CollectionWrapper(model, session, adapter, runtime.strict, runtime.defaultIdType);
+          txCache[key] = state
+            ? new Proxy(w, { get: (t, p, r) => { assertOpen(); return Reflect.get(t, p, r); } })
+            : w;
         }
         return txCache[key];
       },

@@ -148,26 +148,35 @@ joined with an underscore. See
 [`docs/INDEXES.md`](./INDEXES.md#auto-name-convention) for the naming
 rules and how to override them.
 
-### Non-eq filters in `where` are silently ignored
+### `where` must pin a unique key (Prisma's `WhereUniqueInput`)
 
-Only equality leaves are collected. `whereLeafColumns` walks `leaf` and
-`and` nodes looking for `op: 'eq'` and returns nothing for anything
-else — a range filter, a logical `OR`, a `not`. Nothing throws, at
-compile time or at run time.
+`where` has to give one value to every column of a unique key: the
+primary key, a `.unique()` field, a composite from `uniques: […]`, or a
+non-partial unique index. Anything else — `where: {}`, a non-unique
+column, a range — throws before any statement runs. (It used to compile
+to `ON CONFLICT DO NOTHING`, or update an arbitrary row on MongoDB and
+IndexedDB.)
 
-That matters, because a `where` with *no* usable eq-leaf leaves the
-conflict target empty, and Postgres / SQLite / DuckDB then get
-`ON CONFLICT DO NOTHING` instead of `ON CONFLICT (…) DO UPDATE`. Paired
-with `RETURNING *`, `DO NOTHING` returns **no row** on conflict, so the
-upsert resolves to nothing at exactly the moment the row already
-existed — the one case upsert is there to handle. The update half never
-runs either.
+Extra filters beside the unique key are allowed, as in Prisma: the row
+is updated only if it matches all of them; otherwise `create` is
+inserted (and fails with `P2002` if it collides with the existing row).
 
-There is no sane interpretation of `ON CONFLICT (price) WHERE price > 10`:
-the conflict target has to be a constant column list with a unique
-constraint behind it. So keep the `where` to equality on the constrained
-columns, and use `updateMany` when you actually want a compound filter
-deciding which rows to touch.
+The database's own upsert (`ON CONFLICT`, `MERGE`, `findOneAndUpdate`
+with `upsert: true`) is used only when it gives Prisma's answer:
+
+* `where` is the unique key alone, and `create` writes the same values
+  for those columns;
+* on MySQL, the table has no other unique key (`ON DUPLICATE KEY` fires
+  on any of them — see below);
+* on MongoDB, `update` writes nothing to the inserted document that
+  `create` does not already give it (an insert applies every update
+  operator too).
+
+Otherwise forge reads the row first and then updates it by key or
+inserts `create`, in one transaction where the database has them; a
+row inserted between the read and the insert is read again and updated.
+A `create` that collides with a *different* row's unique value throws
+`P2002` — it never updates that other row.
 
 ### The unique constraint has to exist
 
@@ -672,8 +681,10 @@ exactly — insert applies `create` only, update applies `update` only.
 The earlier behaviour of dropping the `create` value is what this
 replaced, and it was worse: `create: { seq: 100 }, update: { seq: {
 increment: 1 } }` came back as `1`, not `100`, because the seed silently
-vanished. Plain `$set` overlap still takes the single atomic op —
-writing the same field either way is well defined.
+vanished. The same fallback is used whenever `update` would write
+anything into the inserted document that `create` does not already
+give it: a MongoDB upsert that inserts applies the update operators
+too, so `update: { lastSeen }` leaked into a freshly created row.
 
 | Adapter   | `count: { increment: 1 }` in upsert update branch     |
 |-----------|-------------------------------------------------------|
@@ -875,25 +886,13 @@ The fix is either:
   for the syntax and the cross-dialect simulation forge provides for
   older versions.
 
-### Second unique index on MySQL silently catches the conflict
+### Second unique index on MySQL
 
-MySQL's `ON DUPLICATE KEY UPDATE` matches any unique index, not the
-specific one named in `where`. If the table has two unique indexes —
-say `UNIQUE (email)` and `UNIQUE (username)` — and the incoming row
-collides with the second one, the update branch fires anyway, on the
-row that owns the colliding `username`, not the row whose `email` was
-asked about.
-
-This is rarely what you want. The mitigations:
-
-* Avoid multiple unique indexes on the same table where you can.
-* When you cannot, use `INSERT IGNORE` (the `createMany` +
-  `skipDuplicates` path, see
-  [Mutations](./MUTATIONS.md#createmany--skipduplicates)) instead of
-  `ON DUPLICATE KEY UPDATE` when you do not actually need the update
-  branch.
-* Or, drop to `$executeRaw` and `SELECT FOR UPDATE` the row up front,
-  so the eq-check is explicit rather than constraint-driven.
+MySQL's `ON DUPLICATE KEY UPDATE` matches any unique index, not the one
+named in `where`, so on a table with two unique keys a colliding insert
+used to update the row that owned the *other* value. forge now uses the
+native statement on MySQL only when the table has a single unique key;
+otherwise it reads first (see above) and the collision throws `P2002`.
 
 ### `update: {}` and stale `updated_at`
 

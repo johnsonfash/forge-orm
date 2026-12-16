@@ -29,6 +29,8 @@ export interface SessionScope {
   /** The adapter that opened this session. Identity-compared, never cloned. */
   readonly adapter: unknown;
   readonly session: unknown;
+  /** Set once the transaction has committed or rolled back. */
+  readonly state?: { closed: boolean };
 }
 
 interface Store<T> {
@@ -73,10 +75,10 @@ export function ambientSessionsSupported(): boolean {
  * Run `fn` with `session` as the ambient one. Everything awaited beneath it
  * sees the session; siblings outside it do not.
  */
-export function runWithSession<T>(adapter: unknown, session: unknown, fn: () => T): T {
+export function runWithSession<T>(adapter: unknown, session: unknown, fn: () => T, state?: { closed: boolean }): T {
   const s = store();
   if (!s) return fn();
-  return s.run({ adapter, session }, fn);
+  return s.run({ adapter, session, ...(state ? { state } : {}) }, fn);
 }
 
 /**
@@ -87,7 +89,7 @@ export function runWithSession<T>(adapter: unknown, session: unknown, fn: () => 
  */
 export function currentSession(adapter: unknown): unknown {
   const scope = store()?.getStore();
-  if (!scope) return undefined;
+  if (!scope || scope.state?.closed) return undefined;
   return scope.adapter === adapter ? scope.session : undefined;
 }
 

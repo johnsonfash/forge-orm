@@ -56,6 +56,7 @@ import { CREATED_FLAG, type RowLockSpec, type UpdateNode } from '../ir/types';
 import { rowLockSql, rowLockUnsupported } from '../adapters/row-lock';
 import { applyListEdits } from '../ir/list-items';
 import { buildOrderBy } from '../ir/build/orderby';
+import { compositeUnique } from '../ir/build/where';
 import type { UpdateDataFragment } from '../ir/build/data';
 import { stripKeys, withJoinKeys } from '../ir/hydrate-many';
 import type { Adapter } from '../adapters/types';
@@ -1066,6 +1067,14 @@ export class CollectionWrapper<
     : A extends { select: false } ? null : Find1<F, R, A, SM>> {
     this._assertWritable('upsert');
     this._assertStrictWhere(args.where);
+    const sel = this._uniqueSelector(args.where);
+    if (!sel) {
+      throw new Error(
+        `[forge] upsert on '${this.model.collection}' needs a where that pins a unique key ` +
+        `(${this._uniqueSets().map((c) => c.join(' + ')).join(', ')}) to one value. ` +
+        `A where that can match several rows, or none, used to update an arbitrary row.`,
+      );
+    }
     const mk = this._modelKey();
     const withCreated = (args as any).withCreated === true;
     const out = (row: any, created: boolean): any => (withCreated ? { row, created } : row);
@@ -1095,21 +1104,27 @@ export class CollectionWrapper<
       ...(frag.unset ?? []),
     ];
     const createKeys = new Set(Object.keys((args.create as object) ?? {}));
+    const native = this._nativeUpsertOk(sel, args.create);
 
     // Elsewhere than Mongo: an update holding a list edit the database cannot
     // run in SQL, or a `created` answer the statement cannot give (Postgres
     // can — xmax — and SQL Server can — MERGE's $action — so those stay one
     // statement), reads the row first inside one transaction.
     const createdInOne = this.adapter.kind === 'postgres' || this.adapter.kind === 'mssql';
-    if (this.adapter.kind !== 'mongo' && (this._listEditKeys(frag).size > 0 || (withCreated && !createdInOne))) {
-      return this._upsertViaRead(args, frag, out, pass);
+    if (this.adapter.kind !== 'mongo' && (!native || this._listEditKeys(frag).size > 0 || (withCreated && !createdInOne))) {
+      return this._upsertViaRead(args, frag, out, pass, native);
     }
 
     // Mongo-only: SQL upserts (INSERT … ON CONFLICT) and IndexedDB
     // (select-then-insert) already apply create on insert and update on
     // conflict, so the overlap is well-defined there.
-    const destructiveOverlap = this.adapter.kind === 'mongo'
-      && (atomicPaths.some((k) => createKeys.has(k)) || !!frag.updateWhere);
+    // A Mongo upsert that inserts also applies the update operators to the
+    // new document, so `update` leaked into the inserted row unless every
+    // path it writes is a plain set to the value `create` already gives.
+    const create = (args.create ?? {}) as Record<string, unknown>;
+    const updateTouchesInsert = atomicPaths.length > 0 || !!frag.updateWhere || !!frag.pushSlice
+      || Object.entries(frag.set ?? {}).some(([k, v]) => !createKeys.has(k) || !sameValue(create[k], v));
+    const destructiveOverlap = this.adapter.kind === 'mongo' && (!native || updateTouchesInsert);
 
     if (destructiveOverlap) {
       const node = this._coerceUpdateSet(buildUpdate(
@@ -1158,12 +1173,63 @@ export class CollectionWrapper<
     return out(row, inserted === true);
   }
 
+  /** Every column set that is unique on this model: the key, `.unique()` fields, composite and unique indexes. */
+  private _uniqueSets(): string[][] {
+    const sets: string[][] = [];
+    for (const [n, fd] of Object.entries(this.model.fields) as Array<[string, any]>) {
+      if (fd.kind === 'id' || fd.unique) sets.push([n]);
+    }
+    for (const cols of this.model.uniques ?? []) if (cols.length) sets.push(cols);
+    for (const idx of (this.model.indexes ?? []) as any[]) {
+      if (idx.unique && !idx.where && !idx.partialFilterExpression && !idx.expression && idx.keys) sets.push(Object.keys(idx.keys));
+    }
+    return sets;
+  }
+
+  /**
+   * The unique column set `where` pins to one value each (Prisma's
+   * WhereUniqueInput), or null. `only`: the where has nothing else.
+   */
+  private _uniqueSelector(where: any): { cols: string[]; only: boolean; values: Record<string, unknown> } | null {
+    if (!where || typeof where !== 'object') return null;
+    const flat: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(where)) {
+      if (v === undefined) continue;
+      if (compositeUnique(this.model, k) && v && typeof v === 'object') Object.assign(flat, v);
+      else flat[k] = v;
+    }
+    const values: Record<string, unknown> = {};
+    for (const [k, raw] of Object.entries(flat)) {
+      const v = raw && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 1 && 'equals' in (raw as object)
+        ? (raw as any).equals : raw;
+      if (v != null && (typeof v !== 'object' || v instanceof Date || (v as any)._bsontype !== undefined)) values[k] = v;
+    }
+    for (const cols of this._uniqueSets()) {
+      if (cols.every((c) => c in values)) {
+        return { cols, only: Object.keys(flat).every((k) => cols.includes(k)), values };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Whether the database's own upsert gives Prisma's answer: the where is the
+   * unique key alone, `create` writes the same key, and (MySQL) no other
+   * unique could catch the insert — ON DUPLICATE KEY fires on any of them.
+   */
+  private _nativeUpsertOk(sel: { cols: string[]; only: boolean; values: Record<string, unknown> }, create: any): boolean {
+    if (!sel.only || !create) return false;
+    if (!sel.cols.every((c) => c in create && sameValue(create[c], sel.values[c]))) return false;
+    return this.adapter.kind !== 'mysql' || this._uniqueSets().length === 1;
+  }
+
   // upsert, read-first: the row is looked up (locked where the database has
   // row locks) inside one transaction, then updated by key or created. The
   // plain upsert still does the insert, so a row inserted by someone else
   // between the read and the write is updated, not duplicated.
   private async _upsertViaRead(
     args: any, frag: UpdateDataFragment, out: (row: any, created: boolean) => any, pass: Record<string, unknown>,
+    native: boolean,
   ): Promise<any> {
     // Two of these racing for one absent key can deadlock on MySQL (each
     // holds the gap lock its read took and wants the other's to insert).
@@ -1171,15 +1237,19 @@ export class CollectionWrapper<
     // transaction the error is theirs to retry, as for any write.
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this._upsertViaReadOnce(args, frag, out, pass);
+        return await this._upsertViaReadOnce(args, frag, out, pass, native);
       } catch (err: any) {
-        if (this.session !== undefined || attempt >= 5 || !(err instanceof DbKnownError) || err.code !== 'P2034') throw err;
+        // P2002: a row inserted between the read and the create; read again
+        // once, and it is updated. A second P2002 is a real collision.
+        const retry = err instanceof DbKnownError && (err.code === 'P2034' || (err.code === 'P2002' && attempt < 2));
+        if (this.session !== undefined || attempt >= 5 || !retry) throw err;
       }
     }
   }
 
   private async _upsertViaReadOnce(
     args: any, frag: UpdateDataFragment, out: (row: any, created: boolean) => any, pass: Record<string, unknown>,
+    native: boolean,
   ): Promise<any> {
     return runAtomic(this.adapter, this.session, async (s) => {
       const w = this._bound(s);
@@ -1190,7 +1260,7 @@ export class CollectionWrapper<
         const row = await w.update({ where: { [pk]: found[pk] }, data: args.update, ...pass } as any);
         return out(row, false);
       }
-      if (this._listEditKeys(frag).size > 0) return out(await w.create({ data: args.create, ...pass } as any), true);
+      if (!native || this._listEditKeys(frag).size > 0) return out(await w.create({ data: args.create, ...pass } as any), true);
       const { withCreated: _w, ...plain } = args;
       return out(await w.upsert(plain), true);
     });
@@ -2149,3 +2219,14 @@ export { DbKnownError };
 
 // Exported for unit tests only — not part of the public API.
 export { stringifyObjectIds as __stringifyObjectIds };
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a instanceof Date || b instanceof Date) {
+    return new Date(a as any).getTime() === new Date(b as any).getTime();
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    return String(a) === String(b) && JSON.stringify(a) === JSON.stringify(b);
+  }
+  return String(a) === String(b) && typeof a === typeof b;
+}

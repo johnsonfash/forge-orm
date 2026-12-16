@@ -29,6 +29,38 @@ emitted as `{ $eq: value }` now, and a `where` or `cursor` key starting with
 operators as `where` keys* — use `AND`/`OR`/`NOT`, the field operators, or
 `col()`. Tests: `injection.spec.ts`.
 
+**Fixed: upsert updated rows its `where` never matched.** On MySQL
+`ON DUPLICATE KEY UPDATE` fired on *any* unique key, so
+`upsert({ where: { id: 'new' }, create: { email: 'taken' }, update })`
+overwrote the row that owned `taken`; on every SQL database a `where` on one
+unique value with a `create` carrying a different one updated the other row;
+`where: {}` or a non-unique `where` updated an arbitrary row on MongoDB and
+IndexedDB. upsert now follows Prisma: `where` must pin a unique key (it
+throws otherwise), extra filters are honoured, and the native upsert is used
+only when it gives the same answer — otherwise forge reads first and a
+colliding `create` throws `P2002`. On MongoDB the inserted document no longer
+picks up `update`'s fields (an `increment` or a `set` of a field `create`
+does not give used to land in the new row). The composite selector
+`where: { a_b: { a, b } }`, documented for upsert and findUnique, threw
+"unknown operator" on every database; it works now. *Breaking:* an upsert
+whose `where` has no unique key now throws. On MongoDB an upsert whose
+`update` writes fields `create` does not give now takes two round trips when
+it inserts. Tests: `upsert-where.spec.ts`.
+
+**Fixed: a write outside a transaction rolled back with it on SQLite and
+DuckDB.** Both run on one connection, so a plain `db.x.create()` issued while
+another caller's `$transaction` was open ran inside that `BEGIN`, reported
+success, and vanished when the transaction rolled back. On Node such a
+statement now waits for the transaction to finish. `db.$queryRaw` /
+`db.$executeRaw` inside a callback now join the transaction like model calls
+(they ran outside it on Postgres/MySQL). Tests: `tx-isolation.spec.ts`.
+
+**Fixed: a `tx` handle kept past its transaction still wrote.** On Postgres
+and MySQL it wrote on the released pooled connection — outside any
+transaction, or inside the next caller's and rolled back with it. It throws
+`Transaction already closed` now, as Prisma does. Tests:
+`tx-isolation.spec.ts`.
+
 From a second review by a consuming app (Elevation), which audited its 99 raw
 SQL calls against forge. The bugs below were found by reading forge's code;
 each now has a test that failed before the fix.

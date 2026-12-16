@@ -175,7 +175,7 @@ export class DuckdbAdapter implements Adapter {
   async executeSelect(node: any, model: any, opts?: ExecOpts) {
     const d = await this.dialectFor(node, model, opts);
     return this._track('select', node, model,
-      () => executeDuckdbSelect(this.handle(opts), node, model, this.duckdbOpts(opts, d)),
+      () => this._tx.gate(opts?.session, () => executeDuckdbSelect(this.handle(opts), node, model, this.duckdbOpts(opts, d))),
       (r) => r.length, undefined, d);
   }
   async selectWithChildPresence(
@@ -190,27 +190,27 @@ export class DuckdbAdapter implements Adapter {
   async executeCount(node: any, model: any, opts?: ExecOpts) {
     const d = await this.dialectFor(node, model, opts);
     return this._track('count', node, model,
-      () => executeDuckdbCount(this.handle(opts), node, model, this.duckdbOpts(opts, d)),
+      () => this._tx.gate(opts?.session, () => executeDuckdbCount(this.handle(opts), node, model, this.duckdbOpts(opts, d))),
       () => 1, undefined, d);
   }
   executeInsert(node: any, model: any, opts?: ExecOpts) {
     return this._track('insert', node, model,
-      () => executeDuckdbInsert(this.handle(opts), node, model, this.duckdbOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeDuckdbInsert(this.handle(opts), node, model, this.duckdbOpts(opts))),
       (r) => r.count);
   }
   executeUpdate(node: any, model: any, opts?: ExecOpts) {
     return this._track('update', node, model,
-      () => executeDuckdbUpdate(this.handle(opts), node, model, this.duckdbOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeDuckdbUpdate(this.handle(opts), node, model, this.duckdbOpts(opts))),
       (r) => r.count, opts?.semanticOp);
   }
   executeDelete(node: any, model: any, opts?: ExecOpts) {
     return this._track('delete', node, model,
-      () => executeDuckdbDelete(this.handle(opts), node, model, this.duckdbOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeDuckdbDelete(this.handle(opts), node, model, this.duckdbOpts(opts))),
       (r) => r.count);
   }
   executeGroupBy(node: any, model: any, opts?: ExecOpts) {
     return this._track('groupBy', node, model,
-      () => executeDuckdbGroupBy(this.handle(opts), node, model, this.duckdbOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeDuckdbGroupBy(this.handle(opts), node, model, this.duckdbOpts(opts))),
       (r) => r.length);
   }
 
@@ -268,7 +268,7 @@ export class DuckdbAdapter implements Adapter {
     const { compileSqlFragment } = rawSql;
     const { sql, params } = compileSqlFragment(fragment, 'postgres');
     const { withDuckdbErrors } = errorsMod;
-    const { rows } = await withDuckdbErrors(() => this.handle(opts).query(sql, params));
+    const { rows } = await this._tx.gate(opts?.session, () => withDuckdbErrors(() => this.handle(opts).query(sql, params)));
     return rows;
   }
 
@@ -276,7 +276,7 @@ export class DuckdbAdapter implements Adapter {
     const { compileSqlFragment } = rawSql;
     const { sql, params } = compileSqlFragment(fragment, 'postgres');
     const { withDuckdbErrors } = errorsMod;
-    const { rowCount } = await withDuckdbErrors(() => this.handle(opts).query(sql, params));
+    const { rowCount } = await this._tx.gate(opts?.session, () => withDuckdbErrors(() => this.handle(opts).query(sql, params)));
     return rowCount ?? 0;
   }
 

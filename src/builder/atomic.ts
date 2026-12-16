@@ -21,5 +21,12 @@ export async function runAtomic<T>(
   if ((adapter as { inTransaction?: boolean }).inTransaction && !ambientSessionsSupported()) {
     return fn(undefined);
   }
-  return adapter.$transaction((s) => runWithSession(adapter, s, () => fn(s)));
+  return adapter.$transaction(async (s) => {
+    const state = { closed: false };
+    try {
+      return await runWithSession(adapter, s, () => fn(s), state);
+    } finally {
+      state.closed = true;
+    }
+  });
 }

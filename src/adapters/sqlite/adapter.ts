@@ -132,32 +132,32 @@ export class SqliteAdapter implements Adapter {
 
   executeSelect(node: any, model: any, opts?: ExecOpts) {
     return this._track('select', node, model,
-      () => executeSqliteSelect(this.db, node, model, this.sqliteOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeSqliteSelect(this.db, node, model, this.sqliteOpts(opts))),
       (r) => r.length);
   }
   executeCount(node: any, model: any, opts?: ExecOpts) {
     return this._track('count', node, model,
-      () => executeSqliteCount(this.db, node, model, this.sqliteOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeSqliteCount(this.db, node, model, this.sqliteOpts(opts))),
       () => 1);
   }
   executeInsert(node: any, model: any, opts?: ExecOpts) {
     return this._track('insert', node, model,
-      () => executeSqliteInsert(this.db, node, model, this.sqliteOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeSqliteInsert(this.db, node, model, this.sqliteOpts(opts))),
       (r) => r.count);
   }
   executeUpdate(node: any, model: any, opts?: ExecOpts) {
     return this._track('update', node, model,
-      () => executeSqliteUpdate(this.db, node, model, this.sqliteOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeSqliteUpdate(this.db, node, model, this.sqliteOpts(opts))),
       (r) => r.count, opts?.semanticOp);
   }
   executeDelete(node: any, model: any, opts?: ExecOpts) {
     return this._track('delete', node, model,
-      () => executeSqliteDelete(this.db, node, model, this.sqliteOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeSqliteDelete(this.db, node, model, this.sqliteOpts(opts))),
       (r) => r.count);
   }
   executeGroupBy(node: any, model: any, opts?: ExecOpts) {
     return this._track('groupBy', node, model,
-      () => executeSqliteGroupBy(this.db, node, model, this.sqliteOpts(opts)),
+      () => this._tx.gate(opts?.session, () => executeSqliteGroupBy(this.db, node, model, this.sqliteOpts(opts))),
       (r) => r.length);
   }
 
@@ -220,14 +220,14 @@ export class SqliteAdapter implements Adapter {
     const { compileSqlFragment } = rawSql;
     const { sql, params } = compileSqlFragment(fragment, 'sqlite');
     const exec = (opts?.session as SqliteDriver | undefined) ?? this.db;
-    return withSqliteErrors(() => exec.all(sql, params));
+    return this._tx.gate(opts?.session, () => withSqliteErrors(() => exec.all(sql, params)));
   }
 
   async $executeRaw(fragment: import('../../raw-sql').SqlFragment, opts?: ExecOpts): Promise<number> {
     const { compileSqlFragment } = rawSql;
     const { sql, params } = compileSqlFragment(fragment, 'sqlite');
     const exec = (opts?.session as SqliteDriver | undefined) ?? this.db;
-    const r = await withSqliteErrors(() => exec.run(sql, params));
+    const r = await this._tx.gate(opts?.session, () => withSqliteErrors(() => exec.run(sql, params)));
     return r.changes;
   }
 
