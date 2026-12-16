@@ -156,6 +156,17 @@ boundary value. You cannot resume from a cursor whose row has been
 deleted unless the cursor carries the *values* rather than just the id —
 see [Sort + cursor](#sort--cursor--stable-keys-and-tie-breakers).
 
+### A cursor on a different key than the `orderBy`
+
+When the cursor fields are exactly the `orderBy` fields, the cursor is a
+value and the page starts after it, whether or not a row still holds it.
+When they differ — the Prisma idiom `cursor: { id }, orderBy: { views: 'desc' }` —
+forge reads the cursor row first, pages after its `views`, and uses `id`
+as the tie-breaker. If no row matches the cursor the page is empty (as in
+Prisma). If the cursor row's sort value is null it throws. Before this,
+the comparison ran on `id` alone and returned the wrong page without an
+error.
+
 ### Nothing checks that the cursor key is unique
 
 `cursor` is typed as `{ id?: string }` or any `{ [key]: value }`, and
@@ -346,13 +357,11 @@ potentially every index read.
 
 ## Bidirectional cursors — `take: -N` is not supported
 
-**Retracted.** This page used to describe a negative `take` as "the
-previous page relative to the cursor", implemented by flipping the
-predicate, flipping the `ORDER BY` and re-reversing the result array.
-None of that exists. The value is passed straight through as the limit,
-so `take: -20` becomes `LIMIT -20` — which SQLite reads as *no limit at
-all*, Postgres and MySQL reject, and Mongo reads as "one batch of at
-most 20". Do not use it.
+A negative `take` throws. (It used to pass straight through as the
+limit: `LIMIT -20` is *no limit at all* on SQLite, an error on Postgres
+and MySQL, and "one batch of at most 20" on MongoDB.) `take` and `skip`
+must be whole numbers, 0 or more, on every database; `take: 0` returns
+no rows, and `skip` without `take` works everywhere.
 
 Page backwards by reversing the sort yourself and reversing the array
 after, which is what the flip would have done:
@@ -975,9 +984,8 @@ first row of every page — a row that then appears on no page at all.
 Prisma's cursor is inclusive and needs the `skip`; forge's does not.
 See [The cursor is exclusive](#the-cursor-is-exclusive--do-not-add-skip-1).
 
-**A backwards page with `take: -N`.** Not implemented. `take: -20`
-becomes `LIMIT -20`, which SQLite reads as no limit at all. Reverse the
-`orderBy` and reverse the array instead — see
+**A backwards page with `take: -N`.** Not supported; it throws. Reverse
+the `orderBy` and reverse the array instead — see
 [Bidirectional cursors](#bidirectional-cursors--take--n-is-not-supported).
 
 **Tuple compare on MSSQL/Mongo without the compound index.** The

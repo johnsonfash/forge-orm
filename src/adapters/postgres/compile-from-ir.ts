@@ -899,10 +899,7 @@ function compileJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
   const selected = new Set(selectedFields(target, n.projection));
   const byColumns = !!order && (n.orderBy ?? []).every((e) => selected.has(e.field));
   if (order && !byColumns) parts.push(`ROW_NUMBER() OVER (${order}) AS ${ord}`);
-  const page = [
-    n.limit != null ? `LIMIT ${Number(n.limit)}` : '',
-    n.offset != null ? `OFFSET ${Number(n.offset)}` : '',
-  ].filter(Boolean).join(' ');
+  const page = pageClause(d, n.limit, n.offset);
   const inner = [`SELECT ${parts.join(', ')} FROM ${d.quoteIdent(target.collection)} ${alias}`, where, order, page]
     .filter(Boolean).join(' ');
   const agg = !order ? `json_agg(${t})`
@@ -1052,7 +1049,8 @@ export function compileSelect(
   if (counts) cols = `${cols}, ${counts}`;
   const rels = compileJsonRelationCols(ctx, node.hydration);
   if (rels) cols = `${cols}, ${rels}`;
-  const distinctClause = node.distinct?.length
+  const windowDistinct = needsWindowDistinct(dialect, m, node);
+  const distinctClause = node.distinct?.length && !windowDistinct
     ? `DISTINCT ON (${node.distinct.map((f) => `${table}.${dialect.quoteIdent(f)}`).join(', ')}) `
     : '';
 
@@ -1107,9 +1105,22 @@ export function compileSelect(
   if (w) whereParts.push(w);
   const c = compileCursor(dialect, table, params, node.cursor, node.orderBy);
   if (c) whereParts.push(c);
-  const whereClause = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
-
   const orderClause = compileOrder(dialect, table, node.orderBy, m);
+  if (windowDistinct) {
+    // The first row per distinct key, in the orderBy order, chosen before
+    // the page is cut. SQLite and MySQL used to run plain DISTINCT over all
+    // the columns (no dedupe at all), page, and then dedupe the page in JS —
+    // so take/skip counted duplicates. Postgres DISTINCT ON refuses an
+    // orderBy that does not start with the distinct columns.
+    const pk = dialect.quoteIdent(primaryKeyOf(m));
+    const dn = dialect.quoteIdent('__forge_dn');
+    const inner = `SELECT ${table}.${pk}, ROW_NUMBER() OVER (PARTITION BY ` +
+      `${node.distinct!.map((f) => `${table}.${dialect.quoteIdent(f)}`).join(', ')}${orderClause ? ' ' + orderClause : ''}) AS ${dn} ` +
+      `FROM ${table}${whereParts.length ? ` WHERE ${whereParts.join(' AND ')}` : ''}`;
+    whereParts.length = 0;
+    whereParts.push(`${table}.${pk} IN (SELECT ${pk} FROM (${inner}) ${dialect.quoteIdent('__forge_d')} WHERE ${dn} = 1)`);
+  }
+  const whereClause = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
 
   if (node.partitionBy && (node.limit != null || node.offset != null)) {
     const sql = compilePartitionedPage(dialect, table, cols, whereClause, orderClause, node);
@@ -1119,12 +1130,11 @@ export function compileSelect(
   // A fallback geo query is paged by the executor after the exact distance
   // pass (refineFallbackGeo); a LIMIT here would keep arbitrary bbox rows.
   const geoPaged = hasFallbackGeo(node, m);
-  const limit = node.limit != null && !geoPaged ? `LIMIT ${Number(node.limit)}` : '';
-  const offset = node.offset != null && !geoPaged ? `OFFSET ${Number(node.offset)}` : '';
+  const page = geoPaged ? '' : pageClause(dialect, node.limit, node.offset);
 
   const sql = [
     `SELECT ${distinctClause}${cols} FROM ${table}${lockSql.hint}`,
-    whereClause, orderClause, limit, offset, lockSql.tail,
+    whereClause, orderClause, page, lockSql.tail,
   ].filter(Boolean).join(' ');
 
   return { kind: 'sql', dialect: dialect.name, sql, params };
@@ -1670,8 +1680,7 @@ export function compileGroupBy(
       return dialect.orderClause(expr, e.direction, e.nulls);
     }).join(', ')}`;
   })();
-  const limit = node.limit != null ? `LIMIT ${Number(node.limit)}` : '';
-  const offset = node.offset != null ? `OFFSET ${Number(node.offset)}` : '';
+  const page = pageClause(dialect, node.limit, node.offset);
 
   const sql = [
     `SELECT ${selectList} FROM ${table}`,
@@ -1679,8 +1688,7 @@ export function compileGroupBy(
     groupByClause,
     havingClause,
     orderClause,
-    limit,
-    offset,
+    page,
   ].filter(Boolean).join(' ');
 
   return { kind: 'sql', dialect: dialect.name, sql, params };
@@ -1697,4 +1705,39 @@ function hasRelationFilter(t: WhereTree | undefined): boolean {
   if (t.kind === 'and' || t.kind === 'or') return t.children.some(hasRelationFilter);
   if (t.kind === 'not') return hasRelationFilter(t.child);
   return false;
+}
+
+// LIMIT / OFFSET. SQLite and MySQL have no OFFSET without a LIMIT (a syntax
+// error before), so a bare skip gets their "no limit" spelling.
+function pageClause(d: Dialect, limit: number | undefined, offset: number | undefined): string {
+  const noLimit = d.name === 'sqlite' ? '-1' : d.name === 'mysql' ? '18446744073709551615' : null;
+  const l = limit != null ? `LIMIT ${Number(limit)}` : offset != null && noLimit ? `LIMIT ${noLimit}` : '';
+  const o = offset != null ? `OFFSET ${Number(offset)}` : '';
+  return [l, o].filter(Boolean).join(' ');
+}
+
+function primaryKeyOf(m: ModelDef<any>): string {
+  return Object.keys(m.fields).find((k) => (m.fields[k] as FieldDef).kind === 'id') ?? 'id';
+}
+
+/**
+ * Whether `distinct` needs the ROW_NUMBER form. DuckDB's DISTINCT ON takes
+ * any ORDER BY; Postgres's only one that starts with the distinct columns;
+ * SQLite and MySQL have none. MSSQL keeps its plain DISTINCT.
+ */
+function needsWindowDistinct(d: Dialect, m: ModelDef<any>, node: SelectNode): boolean {
+  if (!node.distinct?.length || d.name === 'duckdb' || d.name === 'mssql') return false;
+  // Only the distinct columns selected, sorted by some of them: plain
+  // DISTINCT is already one row per key, and the page cut after it is right.
+  const p = node.projection;
+  const exact = !!p?.exclusive && p.fields.length === node.distinct.length && node.distinct.every((f) => p.fields.includes(f))
+    && !node.hydration?.length && !p.counts?.length && !p.relAggs?.length;
+  if (exact && d.name !== 'postgres' && (node.orderBy ?? []).every((e) => node.distinct!.includes(e.field))) return false;
+  if (d.name === 'postgres') {
+    const order = node.orderBy ?? [];
+    if (order.length === 0) return false;
+    const lead = order.slice(0, node.distinct.length).map((e) => e.field);
+    if (lead.length === node.distinct.length && node.distinct.every((f) => lead.includes(f))) return false;
+  }
+  return !!m.fields[primaryKeyOf(m)];
 }

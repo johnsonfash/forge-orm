@@ -90,6 +90,8 @@ type Nested = {
   orderBy?: Array<{ field: string; direction: 'asc' | 'desc' }>;
   limit?: number;
   offset?: number;
+  cursor?: { fields: Record<string, unknown> };
+  distinct?: string[];
   hydration?: RelationPlan[];
   projection?: { fields: string[]; omit?: string[]; counts: string[]; countWhere?: Record<string, WhereTree>; relAggs?: RelationAggregate[]; exclusive: boolean };
 };
@@ -105,6 +107,27 @@ function pageOf(rows: Record<string, unknown>[], rel: RelationPlan): Record<stri
         if (c !== 0) return o.direction === 'desc' ? -c : c;
       }
       return 0;
+    });
+  }
+  // cursor and distinct were ignored here (the whole relation came back).
+  const cur = n.cursor?.fields;
+  if (cur && Object.keys(cur).length) {
+    const dir = (k: string) => (n.orderBy?.find((o) => o.field === k)?.direction === 'desc' ? -1 : 1);
+    out = out.filter((r) => {
+      for (const k of Object.keys(cur)) {
+        const c = cmp(r[k], cur[k]) * dir(k);
+        if (c !== 0) return c > 0;
+      }
+      return false;
+    });
+  }
+  if (n.distinct?.length) {
+    const seen = new Set<string>();
+    out = out.filter((r) => {
+      const key = JSON.stringify(n.distinct!.map((f) => r[f] ?? null));
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
   }
   if (n.offset) out = out.slice(n.offset);

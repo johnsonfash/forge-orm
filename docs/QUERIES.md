@@ -840,38 +840,22 @@ await db.user.findMany({ distinct: ['email'] });
 await db.member.findMany({ distinct: ['org_id', 'role'] });
 ```
 
+Every database gives the same answer, as Prisma does: one row per key,
+the first under the query's `orderBy`, and `take` / `skip` count the
+deduplicated rows. Inside an `include`, distinct is per parent.
+
 | Dialect | Emit |
 |---|---|
-| Postgres | `SELECT DISTINCT ON ("email") … ORDER BY "email"` — PG's native form, picks the first row per group as ordered |
-| MySQL | `SELECT DISTINCT …` — operates over the entire selected column list, not a single column |
-| SQLite | `SELECT DISTINCT …` — same as MySQL |
-| Mongo | `aggregate: [{ $group: { _id: '$email', doc: { $first: '$$ROOT' } } }, { $replaceRoot: { newRoot: '$doc' } }]` |
+| Postgres | `SELECT DISTINCT ON ("email") …` when the `orderBy` is empty or starts with the distinct columns; otherwise the ROW_NUMBER form below |
+| DuckDB | `SELECT DISTINCT ON ("email") …` |
+| MySQL / SQLite | `… WHERE "id" IN (SELECT "id" FROM (SELECT "id", ROW_NUMBER() OVER (PARTITION BY "email" ORDER BY …) AS __forge_dn FROM … WHERE …) WHERE __forge_dn = 1) ORDER BY … LIMIT …`; plain `SELECT DISTINCT` when only the distinct columns are selected and sorted on |
+| MSSQL | `SELECT DISTINCT …` over the selected columns, deduplicated by key after |
+| Mongo | an aggregate that keeps the first document per key, then `$skip` / `$limit` |
 
-The DISTINCT ON / DISTINCT semantic difference is the real footgun.
-
-- On **Postgres**, `distinct: ['email']` is one row per unique
-  `email`, with the rest of the row coming from whichever row sorts
-  first under the query's `orderBy`. The compiler injects `email`
-  as the leading sort key automatically if you forget.
-- On **MySQL** and **SQLite**, the emitted `SELECT DISTINCT` operates
-  over **every** selected column. If you ask for the full row, you
-  get distinct *rows*, not distinct *emails*. The compiler rewrites
-  the projection to include only the distinct columns plus an
-  aggregate over the rest — or, when that is ambiguous, narrows the
-  SELECT to just the distinct columns.
-
-If you want the same semantic everywhere, project only the distinct
-columns:
-
-```ts
-await db.user.findMany({
-  select:   { email: true },
-  distinct: ['email'],
-});
-```
-
-That compiles to `SELECT DISTINCT "email" FROM "user"` on every SQL
-dialect and to a `$group` with just the `_id` projected on Mongo.
+Before 2026-12, SQLite and MySQL cut the page *before* deduplicating
+(`take: 10` could return 3 rows, and `skip` counted duplicates), and
+Postgres threw when the `orderBy` did not start with the distinct
+columns. A field that is not a column of the model throws.
 
 ---
 
@@ -891,8 +875,9 @@ const total = await db.user.count({ where: { active: true } });
 | Mongo | `coll.countDocuments({ active: true })` |
 
 `count` accepts `where`, `distinct`, `take`, `skip`, `cursor`,
-`orderBy`. `take`/`skip` are honoured (`SELECT COUNT(*) FROM (SELECT … LIMIT … OFFSET …)`)
-so you can ask "is there a 21st row?" cheaply.
+`orderBy`. With `take`, `skip` or `cursor` it reads the page's ids and
+counts them, so you can ask "is there a 21st row?" (these were ignored
+before, and the count was of every match). Any other argument throws.
 
 With `distinct`:
 

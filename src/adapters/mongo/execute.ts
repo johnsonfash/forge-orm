@@ -65,6 +65,7 @@ export async function executeSelect(
   model: ModelDef<any>,
   opts: ExecOpts = {},
 ): Promise<any[]> {
+  if (node.limit === 0) return [];
   if (hasRelationFilter(node.where)) {
     node = { ...node, where: await resolveRelationFilters(model, node.where!, opts) };
   }
@@ -735,6 +736,7 @@ export async function executeGroupBy(
   model: ModelDef<any>,
   opts: ExecOpts = {},
 ): Promise<any[]> {
+  if (node.limit === 0) return [];
   if (hasRelationFilter(node.where)) node = { ...node, where: await resolveRelationFilters(model, node.where!, opts) };
   node = await resolveAggFilters(node, model, opts);
   const artifact = compileGroupBy(node, model);

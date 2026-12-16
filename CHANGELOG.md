@@ -95,6 +95,40 @@ comparing text. *Breaking:* MySQL/MSSQL/DuckDB tables created from a bare
 documents written with string decimals by an older forge no longer match
 numeric filters until rewritten. Tests: `decimal-values.spec.ts`.
 
+**Fixed: `take` / `skip` meant different things per database.** `take: 0`
+returned every row on MongoDB and IndexedDB; a negative `take` was "no
+limit" on SQLite and a batch size on MongoDB; `NaN` was no limit; `skip`
+without `take` was a syntax error on SQLite and MySQL. `take: 0` now returns
+no rows everywhere, `skip` alone works, and anything but a whole number
+0 or more throws (a negative `take` included: backwards paging is not
+supported). `count` honours `take`, `skip` and `cursor`, which the docs
+promised and it ignored. *Breaking:* `take: -n`, a fractional or string
+`take` / `skip` now throw. Tests: `paging-args.spec.ts`.
+
+**Fixed: a cursor on a different key than the `orderBy` gave a wrong page.**
+`cursor: { id }, orderBy: { views: 'desc' }` compared ids and returned rows
+that were not after the cursor in `views` order. Forge now reads the cursor
+row and pages after its sort values, with the cursor key as tie-breaker; a
+cursor whose row is gone gives an empty page there, as in Prisma. On
+IndexedDB a cursor with an `orderBy` cut the page before finding the cursor
+(page 2 came back empty), a missing cursor returned page 1, and an included
+relation ignored `cursor` and `distinct`. Tests: `paging-args.spec.ts`.
+
+**Fixed: `distinct` paged before it deduplicated on SQLite and MySQL.**
+`distinct` + `take: 10` could return fewer rows, and `skip` counted
+duplicates; Postgres threw when the `orderBy` did not start with the
+distinct columns; inside an `include` distinct was across all parents, not
+per parent. All now pick the first row per key in `orderBy` order before the
+page is cut. An unknown `distinct` or `orderBy` field throws (it was ignored
+on MongoDB / IndexedDB and returned one row). Tests: `paging-args.spec.ts`.
+
+**Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
+updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
+`include: { posts: { wherre } }` returned every post. Every model method and
+`include` now throws on an argument it does not know. *Breaking:* code that
+passed extra keys (often harmless leftovers) now throws.
+Tests: `paging-args.spec.ts`.
+
 From a second review by a consuming app (Elevation), which audited its 99 raw
 SQL calls against forge. The bugs below were found by reading forge's code;
 each now has a test that failed before the fix.

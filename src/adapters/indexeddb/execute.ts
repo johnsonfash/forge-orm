@@ -53,6 +53,7 @@ export async function executeSelect(
   _opts: IdbExecOpts = {},
   schemaOverride?: SchemaShape,
 ): Promise<any[]> {
+  if (node.limit === 0) return [];
   return withIdbErrors(async () => {
     const schema = schemaOverride ?? getActiveSchema();
     const storeName = model.collection;
@@ -79,7 +80,8 @@ export async function executeSelect(
     // BEFORE the JS re-sort, then the executor slices AGAIN post-sort, and
     // page 2 of an unindexed orderBy returns empty.
     const needsPostSort = !!node.orderBy?.length && !plan.orderByFree;
-    const deferSlice = !!nearOrder || (!!node.cursor && Object.keys(node.cursor.fields).length > 0) || needsPostSort;
+    const deferSlice = !!nearOrder || (!!node.cursor && Object.keys(node.cursor.fields).length > 0) || needsPostSort
+      || !!node.distinct?.length;
     let rows: Record<string, unknown>[] = await cursorScan(db, {
       storeName,
       plan,
@@ -147,8 +149,6 @@ export async function executeSelect(
       }
       rows.sort((a, b) => ((a as Record<string, unknown>)[key] as number) - ((b as Record<string, unknown>)[key] as number));
       if (nearOrder.direction === 'desc') rows.reverse();
-      if (node.offset) rows = rows.slice(node.offset);
-      if (node.limit) rows = rows.slice(0, node.limit);
     } else if (node.orderBy && node.orderBy.length > 0 && !plan.orderByFree) {
       rows = [...rows].sort((a, b) => {
         for (const o of node.orderBy!) {
@@ -158,28 +158,26 @@ export async function executeSelect(
         }
         return 0;
       });
-      if (node.offset) rows = rows.slice(node.offset);
-      if (node.limit) rows = rows.slice(0, node.limit);
     }
 
-    // Cursor pagination — drop rows up to and including the cursor row.
-    // Cursor uses the first orderBy field to define ordering; consumers who
-    // need composite cursors flatten into synthetic keys upstream (matches
-    // forge's IR contract). Applied BEFORE limit/offset so the "next page"
-    // gets the requested slice size.
+    // Cursor: the rows strictly after the cursor tuple in the sort order —
+    // the keyset comparison the SQL dialects run. It used to cut at the
+    // first row equal on one field only, after the page had already been
+    // sliced (an empty page 2), and returned page 1 for a missing cursor.
     if (node.cursor && Object.keys(node.cursor.fields).length > 0) {
-      const [firstField] = Object.keys(node.cursor.fields);
-      const cursorValue = node.cursor.fields[firstField];
-      let cutIdx = -1;
-      for (let i = 0; i < rows.length; i++) {
-        if (jsCompare(rows[i][firstField], cursorValue) === 0) { cutIdx = i; break; }
-      }
-      if (cutIdx >= 0) rows = rows.slice(cutIdx + 1);
-      if (node.offset) rows = rows.slice(node.offset);
-      if (node.limit !== undefined) rows = rows.slice(0, node.limit);
+      const cur = node.cursor.fields;
+      const keys = Object.keys(cur);
+      const dir = (k: string) => (node.orderBy?.find((o) => o.field === k)?.direction === 'desc' ? -1 : 1);
+      rows = rows.filter((r) => {
+        for (const k of keys) {
+          const c = jsCompare(r[k], cur[k]) * dir(k);
+          if (c !== 0) return c > 0;
+        }
+        return false;
+      });
     }
 
-    // Distinct.
+    // Distinct, before the page is cut (as Prisma does).
     if (node.distinct?.length) {
       const seen = new Set<string>();
       rows = rows.filter((r) => {
@@ -188,6 +186,11 @@ export async function executeSelect(
         seen.add(key);
         return true;
       });
+    }
+
+    if (deferSlice) {
+      if (node.offset) rows = rows.slice(node.offset);
+      if (node.limit != null) rows = rows.slice(0, node.limit);
     }
 
     // Cardinality — findFirst / findUnique clamp to one.
@@ -565,6 +568,7 @@ export async function executeGroupBy(
   model: ModelDef<any>,
   _opts: IdbExecOpts = {},
 ): Promise<any[]> {
+  if (node.limit === 0) return [];
   return withIdbErrors(async () => {
     const schema = getActiveSchema();
     if (hasRelationNode(node.where)) node = { ...node, where: await resolveRelationFilters(db, schema, model, node.where) };

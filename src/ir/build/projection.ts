@@ -1,3 +1,4 @@
+import { assertKnownArgs, INCLUDE_ARGS, pageArg } from './paging';
 import type { ModelDef } from '../../schema/types';
 import type { ProjectionPlan, RelationAggregate, RelationPlan, SelectNode, WhereTree } from '../types';
 import { buildWhereTree, unknownTargetError, type SchemaContext } from './where';
@@ -229,6 +230,7 @@ function toRelationPlan(
   nestedArgs: any,
   schema?: SchemaContext,
 ): RelationPlan {
+  assertKnownArgs(`include.${name}`, nestedArgs, INCLUDE_ARGS);
   const plan: RelationPlan = {
     name,
     kind: rel.kind,
@@ -252,15 +254,15 @@ function toRelationPlan(
     // the full node.
     plan.nested = {
       cardinality: rel.kind === 'one' ? 'one' : 'many',
-      limit: nestedArgs.take ?? nestedArgs.limit,
-      offset: nestedArgs.skip ?? nestedArgs.offset,
+      limit: pageArg('take', nestedArgs.take ?? nestedArgs.limit, `include.${name}.`),
+      offset: pageArg('skip', nestedArgs.skip ?? nestedArgs.offset, `include.${name}.`),
       ...({ __rawArgs: nestedArgs, __target: rel.target } as any),
     };
   } else {
     plan.nested = {
       cardinality: rel.kind === 'one' ? 'one' : 'many',
-      limit: nestedArgs.take ?? nestedArgs.limit,
-      offset: nestedArgs.skip ?? nestedArgs.offset,
+      limit: pageArg('take', nestedArgs.take ?? nestedArgs.limit, `include.${name}.`),
+      offset: pageArg('skip', nestedArgs.skip ?? nestedArgs.offset, `include.${name}.`),
       ...({ __rawArgs: nestedArgs } as any),
     };
   }

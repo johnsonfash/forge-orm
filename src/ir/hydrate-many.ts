@@ -126,9 +126,15 @@ export async function hydrateManyRelation(opts: HydrateManyOpts): Promise<void> 
   const orderBy = opts.keyFirst && base.node.orderBy?.length && base.node.orderBy[0].field !== rel.on
     ? [{ field: rel.on, direction: 'asc' as const }, ...base.node.orderBy]
     : base.node.orderBy;
+  // One query for every parent: a nested distinct is per parent, so the
+  // link column joins the key (it was global — a title kept by one parent
+  // vanished from the next).
+  const distinct = base.node.distinct?.length && !base.node.distinct.includes(rel.on)
+    ? [rel.on, ...base.node.distinct] : base.node.distinct;
   const found = await runSelect({
     ...base.node,
     orderBy,
+    distinct,
     where: andWhere(nestedWhere, { kind: 'leaf', field: rel.on, op: 'in', value: refs.map(mapRef) }),
   });
   assignMany(rows, rel, found, keyOf);

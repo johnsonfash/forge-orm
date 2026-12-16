@@ -1,4 +1,5 @@
 import type { ClientSession, Collection, Document } from 'mongodb';
+import { assertKnownArgs, FIND_ARGS } from '../ir/build/paging';
 import { objectIdHex } from '../object-id';
 // Use the WebCrypto global — present in browsers, Node 16+, Deno, Bun, Workers.
 // Falls back to a Math.random v4 layout only if WebCrypto is missing entirely
@@ -368,6 +369,7 @@ export class CollectionWrapper<
      *  `{ mode, nowait }` / `{ mode, skipLocked }`. */
     lock?: RowLockOption;
   }>(args: A & NoBothSelectInclude<A> = {} as any): Promise<Find1<F, R, A, SM> | null> {
+    assertKnownArgs('findFirst', args, FIND_ARGS);
     const result = await this._find(args, 1);
     return (result[0] as Find1<F, R, A, SM>) ?? null;
   }
@@ -379,6 +381,7 @@ export class CollectionWrapper<
     omit?: { [K in keyof F]?: boolean };
     lock?: RowLockOption;
   }>(args: A & NoBothSelectInclude<A>): Promise<Find1<F, R, A, SM> | null> {
+    assertKnownArgs('findUnique', args, ['where', 'select', 'include', 'omit', 'lock']);
     // A filter that pins a unique column to one value matches one row at
     // most, so the statement needs no LIMIT (which the server would plan).
     const result = await this._find(args, 1, this._pinsUniqueRow((args as any)?.where));
@@ -445,6 +448,7 @@ export class CollectionWrapper<
      *  `{ mode, nowait }` / `{ mode, skipLocked }`. */
     lock?: RowLockOption;
   }>(args: A & NoBothSelectInclude<A> = {} as any): Promise<Find1<F, R, A, SM>[]> {
+    assertKnownArgs('findMany', args, FIND_ARGS);
     return this._find(args, undefined) as Promise<Find1<F, R, A, SM>[]>;
   }
 
@@ -459,6 +463,7 @@ export class CollectionWrapper<
     orderBy?: OrderByInput<F> | OrderByInput<F>[];
     chunkSize?: number;
   }>(args: A = {} as A): AsyncIterable<ResolvedRow<F>> {
+    assertKnownArgs('findManyStream', args, ['where', 'orderBy', 'chunkSize', 'take', 'limit', 'skip', 'offset', 'select', 'omit']);
     const a = args as A & { take?: number; limit?: number; skip?: number; offset?: number };
     this._assertStrictWhere(args?.where);
     const chunkSize = args.chunkSize ?? 1000;
@@ -532,7 +537,23 @@ export class CollectionWrapper<
     return out;
   }
 
-  async count(args: { where?: WhereInput<F>; distinct?: Array<keyof F & string> } = {}): Promise<number> {
+  async count(args: {
+    where?: WhereInput<F>;
+    distinct?: Array<keyof F & string>;
+    orderBy?: OrderByInput<F> | OrderByInput<F>[];
+    take?: number;
+    skip?: number;
+    cursor?: CursorInput;
+  } = {}): Promise<number> {
+    assertKnownArgs('count', args, ['where', 'distinct', 'take', 'skip', 'cursor', 'orderBy']);
+    const paged = args as { take?: unknown; skip?: unknown; cursor?: unknown; orderBy?: unknown };
+    if (paged.take !== undefined || paged.skip !== undefined || paged.cursor !== undefined) {
+      // Counting a page ("is there a 21st row?"). take / skip / cursor were
+      // ignored here, so the count was of every match.
+      const pk = Object.keys(this.model.fields).find((k) => (this.model.fields[k] as any).kind === 'id') ?? 'id';
+      const rows = await this._find({ ...args, select: { [pk]: true } }, undefined);
+      return rows.length;
+    }
     this._assertStrictWhere(args?.where);
     const mk = this._modelKey();
     args = this._withSoftDeleteFilter(args);
@@ -679,6 +700,7 @@ export class CollectionWrapper<
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
   }>(args: A & NoBothSelectInclude<A>): Promise<A extends { select: false } ? null : Find1<F, R, A, SM>> {
+    assertKnownArgs('create', args, ['data', 'select', 'include', 'omit']);
     this._assertWritable('create');
     const split = this._splitNestedWrites(args.data, /*forCreate*/ true);
     if (split.nested.length === 0) {
@@ -827,6 +849,7 @@ export class CollectionWrapper<
     data: ICreate<F, R>[];
     skipDuplicates?: boolean;
   }): Promise<{ count: number }> {
+    assertKnownArgs('createMany', args, ['data', 'skipDuplicates']);
     this._assertWritable('createMany');
     if (!Array.isArray(args.data) || args.data.length === 0) return { count: 0 };
     const mk = this._modelKey();
@@ -856,6 +879,7 @@ export class CollectionWrapper<
     // / restore() directly rather than passing this themselves.
     _internal?: { semanticOp?: 'softDelete' | 'restore'; tolerateMissing?: boolean },
   ): Promise<A extends { select: false } ? null : Find1<F, R, A, SM>> {
+    assertKnownArgs(_internal?.tolerateMissing ? 'updateFirst' : 'update', args, _internal?.tolerateMissing ? ['where', 'data', 'orderBy', 'select', 'include', 'omit'] : ['where', 'data', 'select', 'include', 'omit']);
     this._assertWritable('update');
     this._assertStrictWhere(args.where);
     const orderBy = (args as any).orderBy;
@@ -943,6 +967,7 @@ export class CollectionWrapper<
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
   }>(args: A & NoBothSelectInclude<A>): Promise<Find1<F, R, A, SM> | null> {
+    assertKnownArgs('updateFirst', args, ['where', 'data', 'orderBy', 'select', 'include', 'omit']);
     // A flag rather than a try/catch around update(): update() runs nested
     // writes after the row itself, and one of those can raise the same
     // not-found code. Catching it here would return null for a row that HAD
@@ -962,6 +987,7 @@ export class CollectionWrapper<
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
   }>(args: A & NoBothSelectInclude<A>): Promise<Find1<F, R, A, SM> | null> {
+    assertKnownArgs('deleteFirst', args, ['where', 'select', 'include', 'omit']);
     return this.delete(args, { tolerateMissing: true }) as Promise<Find1<F, R, A, SM> | null>;
   }
 
@@ -972,6 +998,7 @@ export class CollectionWrapper<
     },
     _internal?: { semanticOp?: 'softDeleteMany' | 'restoreMany' },
   ): Promise<{ count: number }> {
+    assertKnownArgs('updateMany', args, ['where', 'data']);
     this._assertWritable('updateMany');
     this._assertStrictWhere(args.where);
     if (this._needsRead(args.data)) return this._updateManyViaRead(args);
@@ -1065,6 +1092,7 @@ export class CollectionWrapper<
   }>(args: A & NoBothSelectInclude<A>): Promise<A extends { withCreated: true }
     ? { row: A extends { select: false } ? null : Find1<F, R, A, SM>; created: boolean }
     : A extends { select: false } ? null : Find1<F, R, A, SM>> {
+    assertKnownArgs('upsert', args, ['where', 'create', 'update', 'select', 'include', 'omit', 'withCreated']);
     this._assertWritable('upsert');
     this._assertStrictWhere(args.where);
     const sel = this._uniqueSelector(args.where);
@@ -1398,6 +1426,7 @@ export class CollectionWrapper<
     args: A & NoBothSelectInclude<A>,
     _internal?: { tolerateMissing?: boolean },
   ): Promise<A extends { select: false } ? null : Find1<F, R, A, SM>> {
+    assertKnownArgs('delete', args, ['where', 'select', 'include', 'omit']);
     this._assertWritable('delete');
     this._assertStrictWhere(args.where);
     const mk = this._modelKey();
@@ -1429,6 +1458,7 @@ export class CollectionWrapper<
   }
 
   async deleteMany(args: { where?: WhereInput<F> } = {}): Promise<{ count: number }> {
+    assertKnownArgs('deleteMany', args, ['where']);
     this._assertWritable('deleteMany');
     this._assertStrictWhere(args?.where);
     const mk = this._modelKey();
@@ -1518,6 +1548,7 @@ export class CollectionWrapper<
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
   }>(args: A & NoBothSelectInclude<A>): Promise<Find1<F, R, A, SM>> {
+    assertKnownArgs('softDelete', args, ['where', 'select', 'include', 'omit']);
     this._assertWritable('softDelete');
     const sd = this._requireSoftDeleteField('softDelete');
     return this.update(
@@ -1528,6 +1559,7 @@ export class CollectionWrapper<
 
   /** Bulk soft delete — sets `.softDeleteAt()` on every matching row. */
   async softDeleteMany(args: { where?: WhereInput<F> } = {}): Promise<{ count: number }> {
+    assertKnownArgs('softDeleteMany', args, ['where']);
     this._assertWritable('softDeleteMany');
     const sd = this._requireSoftDeleteField('softDeleteMany');
     return this.updateMany(
@@ -1548,6 +1580,7 @@ export class CollectionWrapper<
     include?: IInclude<R, SM>;
     omit?: { [K in keyof F]?: boolean };
   }>(args: A & NoBothSelectInclude<A>): Promise<Find1<F, R, A, SM>> {
+    assertKnownArgs('restore', args, ['where', 'select', 'include', 'omit']);
     this._assertWritable('restore');
     const sd = this._requireSoftDeleteField('restore');
     return this.update(
@@ -1558,6 +1591,7 @@ export class CollectionWrapper<
 
   /** Bulk restore — clears `.softDeleteAt()` on every matching row. */
   async restoreMany(args: { where?: WhereInput<F> } = {}): Promise<{ count: number }> {
+    assertKnownArgs('restoreMany', args, ['where']);
     this._assertWritable('restoreMany');
     const sd = this._requireSoftDeleteField('restoreMany');
     return this.updateMany(
@@ -1719,6 +1753,7 @@ export class CollectionWrapper<
     const cardinality: 'one' | 'many' = hardLimit === 1 ? 'one' : 'many';
     const node = buildSelect(mk, this.model, args ?? {}, cardinality, schema as any);
     if (node.lock) this._assertCanLock(node.lock);
+    if (node.cursor && !(await this._positionCursor(node))) return [];
     // If a hardLimit was specified (findFirst path), honour it even when the
     // user passed no take/limit.
     if (hardLimit != null && !uniqueRow && (node.limit == null || node.limit > hardLimit)) {
@@ -1728,6 +1763,48 @@ export class CollectionWrapper<
     const rows = await this.adapter.executeSelect(keyed.node, this.model, { session: this.session });
     stripKeys(rows, keyed.added);
     return rows;
+  }
+
+  /**
+   * A cursor names a row; the page is the rows after it in the orderBy
+   * order. The keyset comparison can use the cursor values directly only
+   * when the cursor fields ARE the orderBy. Otherwise (the Prisma idiom
+   * `cursor: { id }, orderBy: { views: 'desc' }`) it compared ids, and the
+   * page was wrong without an error. The cursor row is read for its orderBy
+   * values, and the cursor fields become the tie-breaker. False: no such row.
+   */
+  private async _positionCursor(node: any): Promise<boolean> {
+    const order: Array<{ field: string; direction: 'asc' | 'desc'; nearTo?: unknown; agg?: unknown }> = node.orderBy ?? [];
+    const keys = Object.keys(node.cursor.fields);
+    for (const k of keys) {
+      if (!(k in this.model.fields)) throw new Error(`[forge] cursor field '${k}' is not a field of '${this.model.collection}'.`);
+    }
+    if (order.length === 0 || (order.length === keys.length && order.every((e, i) => e.field === keys[i] && !e.nearTo))) return true;
+    if (order.some((e) => e.nearTo || e.agg || !(e.field in this.model.fields))) {
+      throw new Error(`[forge] cursor on '${this.model.collection}' with this orderBy is not supported: the cursor needs plain column sorts.`);
+    }
+    const need = [...new Set([...order.map((e) => e.field), ...keys])];
+    const [row] = await this._find({ where: { ...node.cursor.fields }, select: Object.fromEntries(need.map((f) => [f, true])) }, 1);
+    if (!row) return false;
+    const fields: Record<string, unknown> = {};
+    for (const e of order) {
+      if (row[e.field] == null) {
+        throw new Error(
+          `[forge] the cursor row's '${e.field}' is null; paging after it by orderBy '${e.field}' is not supported. ` +
+          `Order by a non-null column, or add a filter that excludes nulls.`,
+        );
+      }
+      fields[e.field] = row[e.field];
+    }
+    const orderBy = [...order];
+    for (const k of keys) {
+      if (k in fields) continue;
+      fields[k] = row[k];
+      orderBy.push({ field: k, direction: 'asc' });
+    }
+    node.cursor = { fields };
+    node.orderBy = orderBy;
+    return true;
   }
 
   // A row lock lives until the transaction ends. Outside one, Postgres runs

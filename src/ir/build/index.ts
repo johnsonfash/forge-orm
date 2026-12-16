@@ -1,3 +1,4 @@
+import { pageArg } from './paging';
 import type { ModelDef } from '../../schema/types';
 import type {
   CountNode,
@@ -73,6 +74,32 @@ export function normaliseLock(lock: RowLockOption | undefined): RowLockSpec | un
   };
 }
 
+// distinct names columns. An unknown one used to dedupe on undefined (one
+// row back) on SQLite, MySQL, MongoDB and IndexedDB, and fail in the
+// database elsewhere.
+// An unknown orderBy field was dropped on MongoDB and IndexedDB (rows came
+// back unsorted) and a database error elsewhere.
+function knownOrder(model: ModelDef<any>, order: ReturnType<typeof buildOrderBy>): ReturnType<typeof buildOrderBy> {
+  const fields = model.fields ?? {};
+  if (!Object.keys(fields).length) return order;
+  for (const e of order ?? []) {
+    if (!(e.field in fields)) throw new Error(`[forge] orderBy: '${e.field}' is not a field of '${model.collection}'.`);
+  }
+  return order;
+}
+
+function distinctArg(model: ModelDef<any>, d: unknown): string[] | undefined {
+  if (d == null) return undefined;
+  const list = typeof d === 'string' ? [d] : d;
+  if (!Array.isArray(list)) throw new Error(`[forge] distinct on '${model.collection}' takes a field name or a list of them.`);
+  for (const f of list) {
+    if (typeof f !== 'string' || (Object.keys(model.fields ?? {}).length > 0 && !(f in model.fields))) {
+      throw new Error(`[forge] distinct: '${String(f)}' is not a field of '${model.collection}'.`);
+    }
+  }
+  return list.length ? list : undefined;
+}
+
 export function buildSelect(
   modelKey: string,
   model: ModelDef<any>,
@@ -97,11 +124,11 @@ export function buildSelect(
     where,
     projection,
     hydration: hydration ? materialiseHydration(hydration, schema) : undefined,
-    orderBy: buildOrderBy(a.orderBy, 'select'),
-    limit: a.take ?? a.limit,
-    offset: a.skip ?? a.offset,
+    orderBy: knownOrder(model, buildOrderBy(a.orderBy, 'select')),
+    limit: pageArg('take', a.take ?? a.limit),
+    offset: pageArg('skip', a.skip ?? a.offset),
     cursor: buildCursor(a.cursor),
-    distinct: a.distinct?.length ? a.distinct : undefined,
+    distinct: distinctArg(model, a.distinct),
   };
   const lock = normaliseLock(a.lock);
   if (lock) node.lock = lock;
@@ -159,7 +186,7 @@ export function buildCount(
     kind: 'count',
     model: modelKey,
     where,
-    distinct: a.distinct?.length ? a.distinct : undefined,
+    distinct: distinctArg(model, a.distinct),
   };
 }
 
@@ -371,8 +398,8 @@ export function buildGroupBy(
     having: normalizeHaving(args.having, model, args as never),
     ...buckets,
     orderBy: buildOrderBy(args.orderBy, 'groupBy'),
-    limit: args.take ?? args.limit,
-    offset: args.skip ?? args.offset,
+    limit: pageArg('take', args.take ?? args.limit),
+    offset: pageArg('skip', args.skip ?? args.offset),
   };
 }
 
