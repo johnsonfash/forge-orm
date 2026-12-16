@@ -250,7 +250,7 @@ export function expectedFromSchema(schema: Record<string, any>): {
     const fks: ExpectedTable['fks'] = [];
     for (const rel of Object.values(m.relations())) {
       const r = rel as RelationDef;
-      if (r.inverse) continue;
+      if (r.inverse || r.foreignKey === false) continue;
       if (!m.fields[r.on]) continue;
       if (m.fields[r.on]?.kind === 'id') continue;   // inverse-one heuristic
       const target = schema[r.target] as ModelDef<any> | undefined;

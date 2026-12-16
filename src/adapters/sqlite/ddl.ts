@@ -158,7 +158,7 @@ function buildCreateTable(m: ModelDef<any>, schema: SchemaMap): DDLStatement {
   const rels = m.relations();
   for (const [, rel] of Object.entries(rels)) {
     const r = rel as RelationDef;
-    if (r.inverse) continue;
+    if (r.inverse || r.foreignKey === false) continue;
     if (!m.fields[r.on]) continue;
     const onField = m.fields[r.on];
     if (onField?.kind === 'id') continue;          // inverse-one

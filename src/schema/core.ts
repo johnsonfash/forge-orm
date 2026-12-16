@@ -451,19 +451,29 @@ export type RelationInfo<
   refs: string;
   onDelete?: OnDeleteAction;
   inverse?: boolean;
+  foreignKey?: false;
 };
 
 export const rel = {
   one: <T extends string>(
     target: T,
-    opts: { on: string; refs: string; onDelete?: OnDeleteAction },
-  ): RelationInfo<T, 'one'> => ({
-    kind: 'one',
-    target,
-    on: opts.on,
-    refs: opts.refs,
-    onDelete: opts.onDelete,
-  }),
+    opts: { on: string; refs: string; onDelete?: OnDeleteAction; foreignKey?: false },
+  ): RelationInfo<T, 'one'> => {
+    if (opts.foreignKey === false && opts.onDelete && opts.onDelete !== 'NoAction') {
+      throw new Error(
+        `[forge] rel.one('${target}', { on: '${opts.on}' }): onDelete '${opts.onDelete}' needs a foreign key, ` +
+        `and this link has foreignKey: false. Drop one of the two.`,
+      );
+    }
+    return {
+      kind: 'one',
+      target,
+      on: opts.on,
+      refs: opts.refs,
+      onDelete: opts.onDelete,
+      ...(opts.foreignKey === false ? { foreignKey: false as const } : {}),
+    };
+  },
 
   many: <T extends string>(
     target: T,

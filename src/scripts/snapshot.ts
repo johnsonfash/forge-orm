@@ -141,7 +141,7 @@ function projectForeignKeys(
     // `on` of kind `id` is the inverse side of a one-to-one — the constraint
     // lives on the other table. Projecting them would put foreign keys in
     // the snapshot that no database has.
-    if (r.inverse) continue;
+    if (r.inverse || r.foreignKey === false) continue;
     const target = schema[r.target];
     if (!r.on || !r.refs || !target) continue;
     if (!model.fields[r.on] || model.fields[r.on]?.kind === 'id') continue;

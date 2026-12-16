@@ -63,6 +63,8 @@ export interface HydrateManyOpts {
    * the string would match nothing.
    */
   mapRef?: (v: unknown) => unknown;
+  /** MongoDB: an id column's declared type is not its stored type, so keys are not screened. */
+  anyKeys?: boolean;
   windowed?: WindowedPaging;
   /**
    * Sort the batched load by the join key before the caller's order. Rows are
@@ -79,7 +81,7 @@ export async function hydrateManyRelation(opts: HydrateManyOpts): Promise<void> 
   const nested = (rel.nested ?? {}) as Omit<SelectNode, 'kind' | 'model' | 'cardinality'>;
   const nestedWhere = nested.where as WhereTree | undefined;
 
-  const refs = unique(rows.map((r) => r[rel.refs]).filter((v) => v != null));
+  const refs = (opts.anyKeys ? (v: unknown[]) => v : (v: unknown[]) => matchable(rel.target, rel.on, v))(unique(rows.map((r) => r[rel.refs]).filter((v) => v != null)));
   if (refs.length === 0) {
     for (const r of rows) r[rel.name] = [];
     return;
@@ -229,6 +231,7 @@ export interface HydrateOneOpts {
   runSelect: (node: SelectNode) => Promise<Record<string, any>[]>;
   keyOf: (v: unknown) => string;
   mapRef?: (v: unknown) => unknown;
+  anyKeys?: boolean;
 }
 
 /**
@@ -255,7 +258,7 @@ export async function hydrateOneRelation(opts: HydrateOneOpts): Promise<void> {
   const mapRef = opts.mapRef ?? ((v: unknown) => v);
   const nested = (rel.nested ?? {}) as Omit<SelectNode, 'kind' | 'model' | 'cardinality'>;
 
-  const keys = unique(rows.map((r) => r[parentField]).filter((v) => v != null));
+  const keys = (opts.anyKeys ? (v: unknown[]) => v : (v: unknown[]) => matchable(rel.target, targetField, v))(unique(rows.map((r) => r[parentField]).filter((v) => v != null)));
   if (keys.length === 0) {
     for (const r of rows) r[rel.name] = null;
     return;
@@ -324,4 +327,19 @@ export function distinctIsExact(node: SelectNode): boolean {
   const p = node.projection;
   if (!node.distinct?.length || !p?.exclusive || !p.fields.length || node.hydration?.length || hasRelationTotals(p)) return false;
   return p.fields.length === node.distinct.length && node.distinct.every((f) => p.fields.includes(f));
+}
+
+// A link kept as text can hold a value its target column cannot (an audit
+// row's subject_id naming a user, beside thread ids that are uuids). Such a
+// value matches nothing, and sent in the IN list it made Postgres and DuckDB
+// fail the whole query ("invalid input syntax for type uuid").
+const UUID_RE = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+function matchable(targetKey: string, field: string, values: unknown[]): unknown[] {
+  const f = (schema as Record<string, ModelDef<any> | undefined>)[targetKey]?.fields?.[field] as
+    { kind?: string; idType?: string } | undefined;
+  if (!f) return values;
+  const uuid = f.kind === 'uuid' || (f.kind === 'id' && f.idType === 'uuid');
+  const integer = f.kind === 'int' || f.kind === 'bigint' || (f.kind === 'id' && (f.idType === 'bigserial' || f.idType === 'int'));
+  if (!uuid && !integer) return values;
+  return values.filter((v) => typeof v !== 'string' || (uuid ? UUID_RE.test(v) : /^-?\d+$/.test(v)));
 }

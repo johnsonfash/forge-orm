@@ -181,7 +181,7 @@ function buildForeignKeys(m: ModelDef<any>, schema: SchemaMap): DDLStatement[] {
   const out: DDLStatement[] = [];
   for (const [, rel] of Object.entries(m.relations())) {
     const r = rel as RelationDef;
-    if (r.inverse) continue;
+    if (r.inverse || r.foreignKey === false) continue;
     if (!m.fields[r.on]) continue;
     if (m.fields[r.on]?.kind === 'id') continue;     // inverse-one heuristic
     const targetModel = (schema as any)[r.target] as ModelDef<any> | undefined;

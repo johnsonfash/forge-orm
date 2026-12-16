@@ -148,6 +148,27 @@ MySQL, DuckDB; SQL Server by its SQL text), `relation-aggregates.typetest.ts`.
 returned every related row, unsorted, with every column. They are applied
 now, as on the other databases.
 
+**Added: relations without a foreign key.** `rel.one(target, { on, refs,
+foreignKey: false })` declares a link forge joins on (include, relation
+filters, `_count`, relation aggregates, both directions) but creates no
+constraint for, and that the migration snapshot and drift check don't
+expect. Every `rel.one` used to create a FOREIGN KEY, so a link that can't be
+one (a polymorphic `subject_id`, a text column holding uuids, a row that
+outlives its target) couldn't be declared, and its joins were written in raw
+SQL. `onDelete` together with `foreignKey: false` is refused. Test:
+`relation-without-fk.spec.ts`.
+
+**Fixed: a text link holding a value its target can't hold.** Including the
+target of a text column that held something other than a uuid (`'u-77'`
+beside uuid ids) failed the whole query on Postgres and DuckDB ("invalid input
+syntax for type uuid"). Such values now match nothing; the same goes for
+non-numeric text against an integer key.
+
+**Fixed: MongoDB to-one relation filters on a text link to an ObjectId id.**
+`where: { thread: { is: { … } } }` on a `subject_id` stored as text compared
+it with ObjectIds and matched nothing. The keys are now compared in the
+column's stored type, as the joins have done since 2.31.0.
+
 **Changed: aggregate values are numbers everywhere.** Counts, sums and
 averages come back as JavaScript numbers on every database, and min / max of
 a number column too. MySQL returned DECIMAL sums and averages as strings,

@@ -366,7 +366,7 @@ function buildForeignKeys(
     const r = rel as RelationDef;
     // Inverse-side relations don't get FKs (they're the other side of an
     // owning-side FK on the partner table).
-    if (r.inverse) continue;
+    if (r.inverse || r.foreignKey === false) continue;
     // FK only when the parent actually owns the column.
     if (!m.fields[r.on]) continue;
     // Inverse-one heuristic: if `on` is the model's primary key (kind:'id'),

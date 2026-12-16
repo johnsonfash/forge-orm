@@ -302,7 +302,7 @@ export function generateMigration(
     const actFks = new Set(act.foreignKeys.map((f) => `${f.column}->${f.refTable}.${f.refColumn}`));
     for (const rel of Object.values(m.relations())) {
       const r = rel as RelationDef;
-      if (r.inverse || !m.fields[r.on] || m.fields[r.on]?.kind === 'id') continue;
+      if (r.inverse || r.foreignKey === false || !m.fields[r.on] || m.fields[r.on]?.kind === 'id') continue;
       const target = schema[r.target] as ModelDef<any> | undefined;
       if (!target) continue;
       const k = `${r.on}->${target.collection}.${r.refs}`;

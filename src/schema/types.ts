@@ -314,6 +314,10 @@ export interface RelationDef {
   // not stored in the DB — they're hydrated. Set to true for those so the
   // cascade walker only follows owning sides.
   inverse?: boolean;
+  // `rel.one(…, { foreignKey: false })`: a link forge joins on but the
+  // database does not enforce (a polymorphic id, a text id pointing at a uuid,
+  // a row that may outlive its target). No constraint is created or diffed.
+  foreignKey?: false;
 }
 
 export interface ModelDef<F extends Record<string, FieldDef>> {

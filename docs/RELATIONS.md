@@ -22,6 +22,7 @@ point at related models (so cycles don't collapse the inference graph to
 * [Inverse relations](#inverse-relations)
 * [Join tables for many-to-many](#join-tables-for-many-to-many)
 * [Self-referential relations](#self-referential-relations)
+* [A link without a foreign key](#a-link-without-a-foreign-key)
 * [Polymorphic relations (two patterns)](#polymorphic-relations-two-patterns)
 * [Deep includes](#deep-includes)
 * [Nested `take` and `skip` are per parent](#nested-take-and-skip-are-per-parent)
@@ -454,6 +455,44 @@ how parameters are bound. On Mongo, use `$graphLookup` via
 `$runCommandRaw` for the same shape.
 
 ---
+
+## A link without a foreign key
+
+Some links can't be a foreign key. Examples: an audit row's
+`subject_id` that names a ticket in one row and a user in the next, a
+text column holding uuids, or a row that has to outlive what it points
+at. Declare the relation with `foreignKey: false`. forge then joins on
+it but creates no constraint, and the migration snapshot and drift
+check don't expect one:
+
+```ts
+const Audit = model('audit_log', {
+  id: f.id({ type: 'bigserial' }),
+  action: f.string(),
+  subject_type: f.string(),
+  subject_id: f.string().optional(),
+}).relate(() => ({
+  thread: rel.one('Thread', { on: 'subject_id', refs: 'id', foreignKey: false }),
+}));
+const Thread = model('chat_threads', { id: f.id({ type: 'uuid' }), /* … */ }).relate(() => ({
+  audits: rel.many('Audit', { on: 'subject_id', refs: 'id' }),
+}));
+
+// Threads with a closing entry, and when it happened.
+await db.thread.findMany({
+  where: { audits: { some: { action: 'ticket.closed', subject_type: 'ticket' } } },
+  select: { id: true, _min: { select: { closedAt: { relation: 'audits', field: 'at', where: { action: 'ticket.closed' } } } } },
+});
+```
+
+`include`, relation filters, `_count` and relation aggregates all work on
+it, in both directions. Text to uuid is handled: SQL compares the uuid
+side as text. A value the target column can't hold (`'u-77'` against
+uuid ids) matches nothing instead of failing the query. MongoDB compares
+a text link with an ObjectId id by value. Nothing happens to the
+pointing rows when the target is deleted, so `onDelete` is refused
+together with `foreignKey: false`. Put the discriminator (`subject_type`)
+in the `where` of the filter or aggregate.
 
 ## Polymorphic relations (two patterns)
 

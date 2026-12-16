@@ -14,7 +14,7 @@ import type {
 } from '../../ir/types';
 import type { ModelDef } from '../../schema/types';
 import { schema } from '../../schema';
-import { appKeyToDbKey, coerceFieldValue, decodeRow, getFieldDef, joinKeyExpr } from './coerce';
+import { appKeyToDbKey, coerceFieldValue, decodeRow, getFieldDef, joinKeyExpr, storesObjectId } from './coerce';
 import {
   compileCount,
   compileDelete,
@@ -301,7 +301,13 @@ async function resolveRelationFilters(model: ModelDef<any>, tree: WhereTree, opt
     .toArray();
   if (keys.length > RELATION_KEYS_INLINE_MAX) return { ...tree, nested };
   const found = tree.mode === 'some' || tree.mode === 'is' || (tree.mode === 'every' && !negate);
-  return { kind: 'leaf', field: parentField, op: found ? 'in' : 'nin', value: keys.map((k) => k._id) };
+  // The keys in the parent column's stored type: a link kept as text beside
+  // an ObjectId id (or the reverse) matched nothing, as the joins once did.
+  const parentOid = storesObjectId(model.fields[parentField]);
+  const values = parentOid === storesObjectId(target.fields[owning ? rel.refs : rel.on])
+    ? keys.map((k) => k._id)
+    : keys.map((k) => String(k._id)).filter((v) => !parentOid || /^[0-9a-f]{24}$/i.test(v));
+  return { kind: 'leaf', field: parentField, op: found ? 'in' : 'nin', value: values };
 }
 
 // The values of the parent fields the negative relation filters join on, over
@@ -817,6 +823,7 @@ async function hydrateOwningOne(
     parentField: rel.on,
     targetField: rel.refs,
     keyOf: stringKey,
+    anyKeys: true,
     mapRef: (v) => coerceFieldValue(refDef, v),
     runSelect: (node) => executeSelect(node, targetModel, { ...opts, wholeResult: true }),
   });
@@ -837,6 +844,7 @@ async function hydrateInverseOne(
     parentField: rel.refs,
     targetField: rel.on,
     keyOf: stringKey,
+    anyKeys: true,
     mapRef: (v) => coerceFieldValue(fkDef, v),
     runSelect: (node) => executeSelect(node, targetModel, { ...opts, wholeResult: true }),
   });
@@ -853,6 +861,7 @@ async function hydrateMany(
   await hydrateManyRelation({
     rows, rel,
     keyOf: stringKey,
+    anyKeys: true,
     mapRef: (v) =>
       coerceFieldValue(fkDef ?? targetModel.fields[rel.on] ?? ({ kind: 'objectId' } as any), v),
     runSelect: (node) => executeSelect(node, targetModel, { ...opts, wholeResult: true }),
