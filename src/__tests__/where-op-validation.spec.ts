@@ -131,7 +131,8 @@ describe('cross-dialect compilation of the 2.7 where shapes', () => {
     expect((sqlSelect(node, post, MysqlDialect as any) as any).sql).toContain('NOT (`posts`.`title` LIKE ?)');
     // SQLite has no default LIKE escape, so forge names the backslash (2.29.1).
     expect((sqlSelect(node, post, SqliteDialect as any) as any).sql).toContain(`NOT ("posts"."title" LIKE ? ESCAPE '\\')`);
-    expect((mongoSelect(node, post) as any).args.filter).toEqual({ $nor: [{ title: { $regex: 'x' } }] });
+    // SQL's NOT: a null title matches neither the filter nor its NOT.
+    expect((mongoSelect(node, post) as any).args.filter).toEqual({ $and: [{ title: { $ne: null } }, { $nor: [{ title: { $regex: 'x' } }] }] });
   });
 
   it('dotted embed path emits native JSON access per dialect', () => {
