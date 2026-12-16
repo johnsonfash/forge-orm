@@ -6,7 +6,30 @@ SQL Server — one code path, no codegen, no external query engine.
 
 ## Unreleased
 
-Postgres fixes found porting an application from MongoDB. No API changes.
+UUIDv7 primary keys, and Postgres fixes found porting an application from
+MongoDB.
+
+- **`f.id({ type: 'uuidv7' })` — time-ordered UUID keys (RFC 9562).** Minted
+  app-side before the insert (so batches and nested writes know their ids),
+  monotonic within a process (a 12-bit per-millisecond counter; a clock
+  that steps back never produces a smaller id). Stored as native `uuid` on
+  Postgres and DuckDB (16 bytes, sorts by time, right-edge btree inserts),
+  `CHAR(36)` on MySQL and SQL Server (SQL Server's UNIQUEIDENTIFIER would
+  lose the time order), `TEXT` on SQLite, a plain string on MongoDB (never
+  coerced to an ObjectId). `{ type: 'uuidv7', dbDefault: true }` also gives
+  the Postgres column `DEFAULT uuidv7()` (PostgreSQL 18+) for raw SQL
+  inserts; `f.uuid({ default: 'uuidv7' })` does the same for a non-key
+  column. Reference columns pointing at a uuid key should be `f.uuid()` so
+  they are `uuid` on Postgres too and joins compare like with like.
+- **`uuidv7()`, `uuidv7Time(id)`, `UUID_PATTERN`, `UUIDV7_PATTERN`** are
+  exported. `uuidv7Time` reads the creation time back out of an id.
+- **A filter value that is not a uuid, on a uuid column, matches nothing**
+  instead of failing the statement. Postgres and DuckDB reject
+  `uuid = 'abc'` outright ("invalid input syntax for type uuid"), so a
+  lookup by a mistyped or stale key was a 500 where every other engine
+  answered "not found". `equals` / comparisons become FALSE, `not` becomes
+  `IS NOT NULL`, and such values are dropped from `in` / `notIn`. Writes
+  are unchanged: storing a non-uuid in a uuid column is still an error.
 
 - **Whole-value equality on a json / embed column works on Postgres.**
   `{ tags: { equals: [] } }`, `{ meta: { equals: { a: 1 } } }`, `not`,

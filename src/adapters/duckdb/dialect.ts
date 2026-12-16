@@ -65,7 +65,7 @@ export const DuckdbDialect: Dialect = {
     switch (field.kind) {
       case 'id':
         if (field.idType === 'bigserial') return 'BIGINT';
-        if (field.idType === 'uuid')      return 'UUID';
+        if (field.idType === 'uuid' || field.idType === 'uuidv7') return 'UUID';
         return 'VARCHAR';
       case 'objectId':   return 'VARCHAR';
       case 'string':     return 'VARCHAR';

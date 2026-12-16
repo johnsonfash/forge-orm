@@ -751,6 +751,7 @@ If you want something other than the default, pass `f.id({ type })`:
 id: f.id()                            // default — app-generated string id (string in TS)
 id: f.id({ type: 'auto' })            // same as the default; explicit form
 id: f.id({ type: 'uuid' })            // DB-typed UUID column (PG `uuid`, MySQL `CHAR(36)`)
+id: f.id({ type: 'uuidv7' })          // time-ordered UUIDv7, minted app-side, PG `uuid`
 id: f.id({ type: 'bigserial' })       // auto-incrementing integer PK — number in TS
 id: f.id({ type: 'string' })          // YOU supply it — nothing is generated
 ```
@@ -763,6 +764,15 @@ What each one emits per dialect:
 | `uuid`       | `uuid`                         | `CHAR(36)`                         | `TEXT`                                  | (same as `auto`) | (same as `auto`) | `string` |
 | `bigserial`  | `BIGSERIAL`                    | `BIGINT NOT NULL AUTO_INCREMENT`   | `INTEGER PRIMARY KEY AUTOINCREMENT`     | `BIGINT … IDENTITY` (MSSQL) | **throws at push** | `number` |
 | `string`     | `text`                         | `VARCHAR(255)`                     | `TEXT`                                  | (same as `auto`) | stored verbatim  | `string` |
+| `uuidv7`     | `uuid` (+ `DEFAULT uuidv7()` with `dbDefault: true`, PG 18+) | `CHAR(36)`  | `TEXT`                                  | `UUID` / `CHAR(36)` | string     | `string` |
+
+`uuidv7` is the best general-purpose key on Postgres: 16 bytes, sorts by
+creation time (so btree inserts land on the right edge and `orderBy: { id:
+'desc' }` is newest first), known before the insert, and not enumerable.
+Columns that hold such an id should be `f.uuid()`, so they are `uuid` too.
+A filter value that is not a uuid (`where: { id: 'abc' }`) matches nothing
+rather than failing the statement. `uuidv7Time(id)` returns the time an id
+was minted.
 
 `string` (2.8.0) is the one you assign yourself. Use it for a **natural
 key** — a row whose identity is its content, so one upsert is atomic on

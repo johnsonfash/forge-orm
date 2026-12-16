@@ -79,7 +79,7 @@ export function coerceFieldValue(
       // An app-supplied key is stored verbatim. Coercing it would turn
       // `"<orgId>:<series>"` into something else, or silently rewrite a
       // 24-hex natural key into an ObjectId and break every lookup.
-      if (field.idType === 'string') return value;
+      if (field.idType === 'string' || field.idType === 'uuidv7') return value;
       return idStringToObjectId(value);
     case 'objectId':
       return idStringToObjectId(value);
@@ -174,7 +174,7 @@ export function getFieldDef(
  * declared `idType: 'string'`.
  */
 export function storesObjectId(field: FieldDef | undefined): boolean {
-  return field?.kind === 'objectId' || (field?.kind === 'id' && field.idType !== 'string');
+  return field?.kind === 'objectId' || (field?.kind === 'id' && field.idType !== 'string' && field.idType !== 'uuidv7');
 }
 
 /**

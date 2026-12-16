@@ -2,6 +2,7 @@ import type { ClientSession, Collection, Document } from 'mongodb';
 import { assertKnownArgs, FIND_ARGS } from '../ir/build/paging';
 import { checkCreateRow, withDateValues } from '../ir/build/value-check';
 import { objectIdHex } from '../object-id';
+import { uuidv7 } from '../uuidv7';
 // Use the WebCrypto global — present in browsers, Node 16+, Deno, Bun, Workers.
 // Falls back to a Math.random v4 layout only if WebCrypto is missing entirely
 // (which is exotic — older Node without --experimental-global-webcrypto). The
@@ -623,9 +624,28 @@ export class CollectionWrapper<
    *                the header of `src/object-id.ts`.
    */
   private _autoIdName?: string | null;
-  private _autoIdKind?: 'uuid' | 'objectId';
+  private _autoIdKind?: 'uuid' | 'objectId' | 'uuidv7';
   private _fillAutoId(data: any): any {
-    if (this.adapter.kind === 'mongo' || !data || typeof data !== 'object') return data;
+    if (!data || typeof data !== 'object') return data;
+    if (this.adapter.kind === 'mongo') {
+      // Mongo mints an ObjectId in coerceInbound — except for a uuidv7 key,
+      // which is the same string on every engine.
+      this._resolveAutoId();
+      if (this._autoIdKind !== 'uuidv7' || !this._autoIdName || data[this._autoIdName] != null) return data;
+      return { ...data, [this._autoIdName]: uuidv7() };
+    }
+    this._resolveAutoId();
+    if (this._autoIdName && data[this._autoIdName] == null) {
+      const id =
+        this._autoIdKind === 'objectId' ? objectIdHex()
+          : this._autoIdKind === 'uuidv7' ? uuidv7()
+            : randomUUID();
+      data = { ...data, [this._autoIdName]: id };
+    }
+    return this._fillNowDefaults(data);
+  }
+
+  private _resolveAutoId(): void {
     if (this._autoIdName === undefined) {
       this._autoIdName = null;
       for (const [name, fd] of Object.entries(this.model.fields)) {
@@ -635,18 +655,14 @@ export class CollectionWrapper<
           // A field that asks for a shape gets it; otherwise the
           // connection's default; otherwise the native SQL shape.
           this._autoIdKind =
-            declared === 'objectId' || (declared === 'auto' && this._defaultIdType === 'objectId')
-              ? 'objectId'
-              : 'uuid';
+            declared === 'uuidv7' ? 'uuidv7'
+              : declared === 'objectId' || (declared === 'auto' && this._defaultIdType === 'objectId')
+                ? 'objectId'
+                : 'uuid';
           break;
         }
       }
     }
-    if (this._autoIdName && data[this._autoIdName] == null) {
-      const id = this._autoIdKind === 'objectId' ? objectIdHex() : randomUUID();
-      data = { ...data, [this._autoIdName]: id };
-    }
-    return this._fillNowDefaults(data);
   }
 
   /*

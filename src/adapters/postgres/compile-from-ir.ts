@@ -41,6 +41,33 @@ function joinEq(d: Dialect, lhs: string, lf: FieldDef | undefined, rhs: string, 
   return lu ? `${uuidAsText(d, lhs)} = ${rhs}` : `${lhs} = ${uuidAsText(d, rhs)}`;
 }
 
+const UUID_TEXT = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+const notUuid = (v: unknown): boolean => typeof v === 'string' && !UUID_TEXT.test(v);
+
+type Leaf = Extract<WhereTree, { kind: 'leaf' }>;
+
+// The non-uuid strings in a filter on a uuid column, settled before they
+// reach the database: SQL for the whole leaf, a leaf with them removed, or
+// undefined when there were none.
+function notAUuidLeaf(ctx: CompileCtx, leaf: Leaf, col: string): string | Leaf | undefined {
+  switch (leaf.op) {
+    case 'eq': case 'lt': case 'lte': case 'gt': case 'gte':
+      return notUuid(leaf.value) ? ctx.d.falseLiteral : undefined;
+    case 'ne':
+      // `col <> 'x'` is true for every row that has a value.
+      return notUuid(leaf.value) ? `${col} IS NOT NULL` : undefined;
+    case 'in': case 'nin': {
+      const arr = leaf.value as unknown[];
+      if (!Array.isArray(arr) || !arr.some(notUuid)) return undefined;
+      const kept = arr.filter((v) => !notUuid(v));
+      if (kept.length) return { ...leaf, value: kept };
+      return leaf.op === 'in' ? ctx.d.falseLiteral : `${col} IS NOT NULL`;
+    }
+    default:
+      return undefined;
+  }
+}
+
 function isUuidCol(d: Dialect, f: FieldDef | undefined): boolean {
   return (d.name === 'postgres' || d.name === 'duckdb') && f != null && d.columnType(f).toLowerCase() === 'uuid';
 }
@@ -146,6 +173,16 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
     }
     const rhsCol = `${ctx.table}.${ctx.d.quoteIdent(leaf.rhsField)}`;
     return `${col} ${sqlOp} ${rhsCol}`;
+  }
+
+  // A uuid column compared with a string that is not a uuid. Postgres and
+  // DuckDB refuse the whole statement ("invalid input syntax for type
+  // uuid"), so a lookup by a mistyped or stale key — a 404 everywhere else —
+  // became a 500. No row can hold such a value: it matches nothing.
+  if (!leaf.caseInsensitive && isUuidCol(ctx.d, ctx.model.fields[leaf.field])) {
+    const settled = notAUuidLeaf(ctx, leaf, col);
+    if (typeof settled === 'string') return settled;
+    if (settled) leaf = settled;
   }
 
   switch (leaf.op) {

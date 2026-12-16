@@ -71,7 +71,7 @@ export const MysqlDialect: Dialect = {
         // uuid → CHAR(36) (with `DEFAULT (UUID())` via renderDefault).
         // auto → string column, app-side gen handles the value.
         if (field.idType === 'bigserial') return 'BIGINT';
-        if (field.idType === 'uuid')      return 'CHAR(36)';
+        if (field.idType === 'uuid' || field.idType === 'uuidv7') return 'CHAR(36)';
         // An app-supplied key is arbitrary text — a natural key like
         // `"<orgId>:<series>"` runs past 64 easily. Generated ids stay at
         // 64, which is ample for an ObjectId hex or a ULID.

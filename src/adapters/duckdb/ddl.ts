@@ -23,7 +23,8 @@ export function buildSchemaDDL(
 ): DDLStatement[] {
   const stmts = inlineConstraints(
     pgBuildSchemaDDL(schema, { ...opts, dialect: opts.dialect ?? DuckdbDialect })
-      .map((s) => ({ ...s, sql: s.sql.replace(/::jsonb\b/g, '::JSON') })),
+      // PG 18's uuidv7() does not exist here; the id is minted app-side anyway.
+      .map((s) => ({ ...s, sql: s.sql.replace(/::jsonb\b/g, '::JSON').replace(/ DEFAULT uuidv7\(\)/g, '') })),
   );
   // DuckDB raises "Creating partial indexes is not supported currently" when a
   // CREATE INDEX statement carries a WHERE clause. Strip it so the schema

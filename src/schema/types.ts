@@ -120,6 +120,9 @@ export interface FieldDef {
   // When true on a `uuid` field, emit a DB-side default: PG `gen_random_uuid()`,
   // MySQL `(UUID())`. SQLite/Mongo ignore.
   uuidDefault?: boolean;
+  // `DEFAULT uuidv7()` on Postgres (18+). Set by `f.id({ type: 'uuidv7',
+  // dbDefault: true })` and `f.uuid({ default: 'uuidv7' })`. Other dialects ignore.
+  uuidv7Default?: boolean;
   // Generated/computed column — holds the SQL expression. PG/MySQL → `GENERATED
   // ALWAYS AS (<expr>) STORED`, SQLite → `AS (<expr>) STORED`, Mongo → ignored
   // (warned). Never written by the client; dropped from inbound create/update data.
@@ -140,7 +143,10 @@ export interface FieldDef {
   //                 Throws on Mongo at push. JS: number.
   //   'objectId'  — app-generated 24-hex ObjectId on EVERY dialect, not just
   //                 Mongo. See below. JS: string.
-  idType?: 'auto' | 'uuid' | 'objectId' | 'bigserial' | 'string';
+  //   'uuidv7'    — app-generated time-ordered UUIDv7 on EVERY dialect: native
+  //                 uuid on PG/DuckDB, CHAR(36) on MySQL/MSSQL, TEXT on SQLite,
+  //                 string on Mongo. JS: string.
+  idType?: 'auto' | 'uuid' | 'uuidv7' | 'objectId' | 'bigserial' | 'string';
  /** The column's previous name, so a migration emits RENAME COLUMN
   *  instead of a drop and an add. Generation-time only. */
   renamedFrom?: string;

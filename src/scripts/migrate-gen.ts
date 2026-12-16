@@ -30,9 +30,10 @@ function colDef(d: Dialect, name: string, f: FieldDef): string {
   const type = d.columnType(f);
   // Added columns are nullable unless they carry a DB default — adding a
   // NOT NULL column to a populated table without a default would fail.
-  const notNull = !f.optional && (f.default || f.uuidDefault) ? ' NOT NULL' : '';
+  const notNull = !f.optional && (f.default || f.uuidDefault || (f.uuidv7Default && d.name === 'postgres')) ? ' NOT NULL' : '';
   let def = '';
   if (f.uuidDefault && f.kind === 'uuid') def = d.name === 'mysql' ? ' DEFAULT (UUID())' : ' DEFAULT gen_random_uuid()';
+  if (f.uuidv7Default && d.name === 'postgres') def = ' DEFAULT uuidv7()';
   return `${d.quoteIdent(name)} ${type}${notNull}${def}`;
 }
 

@@ -26,7 +26,8 @@ export function buildSchemaDDL(
 }
 
 function rewriteForTSql(stmt: DDLStatement): string {
-  let sql = stmt.sql;
+  // PG 18's uuidv7() has no T-SQL counterpart; the id is minted app-side.
+  let sql = stmt.sql.replace(/ DEFAULT uuidv7\(\)/g, '');
   if (stmt.kind === 'table') {
     // Wrap CREATE TABLE IF NOT EXISTS in an IF (NOT EXISTS …) BEGIN … END block.
     const m = sql.match(/^CREATE TABLE IF NOT EXISTS\s+\[([^\]]+)\]\s+\(([\s\S]*)\)\s*$/m);

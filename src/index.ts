@@ -132,6 +132,7 @@ export { buildPostgresCompileApi } from './adapters/postgres/compile';
 // placeholders, never interpolated).
 export { pgliteDriver, pgliteDataDir } from './adapters/postgres/pglite-driver';
 export { objectIdHex, OBJECT_ID_PATTERN } from './object-id';
+export { uuidv7, uuidv7Time, UUID_PATTERN, UUIDV7_PATTERN } from './uuidv7';
 export { forgeSql, isSqlFragment, compileSqlFragment } from './raw-sql';
 export type { SqlFragment, CompiledRawSql } from './raw-sql';
 

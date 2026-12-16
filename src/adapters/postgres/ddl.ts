@@ -277,6 +277,8 @@ function renderDefault(field: FieldDef): string {
     if (field.kind === 'uuid' && field.uuidDefault) {
       return ` DEFAULT gen_random_uuid()`;
     }
+    // PostgreSQL 18+. Postgres-only: MySQL/SQLite have no uuidv7().
+    if (field.kind === 'uuid' && field.uuidv7Default) return ' DEFAULT uuidv7()';
     // embedMany defaults to empty array so callers don't pass `[]` on every
     // create. Optional embedManys remain free to be NULL.
     if (field.kind === 'embedMany' && !field.optional) {
@@ -286,7 +288,9 @@ function renderDefault(field: FieldDef): string {
   }
   switch (field.default.kind) {
     case 'now':    return ' DEFAULT now()';
-    case 'autoId': return ''; // ObjectId-flavour ids are caller-generated
+    // ids are minted app-side; a uuidv7 id may also carry PG 18's
+    // `uuidv7()` so raw SQL inserts get the same shape.
+    case 'autoId': return field.uuidv7Default ? ' DEFAULT uuidv7()' : '';
     case 'literal': {
       const v = field.default.value;
       if (v === null) return ' DEFAULT NULL';

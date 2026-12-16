@@ -344,7 +344,7 @@ function matchable(targetKey: string, field: string, values: unknown[]): unknown
   const f = (schema as Record<string, ModelDef<any> | undefined>)[targetKey]?.fields?.[field] as
     { kind?: string; idType?: string } | undefined;
   if (!f) return values;
-  const uuid = f.kind === 'uuid' || (f.kind === 'id' && f.idType === 'uuid');
+  const uuid = f.kind === 'uuid' || (f.kind === 'id' && (f.idType === 'uuid' || f.idType === 'uuidv7'));
   const integer = f.kind === 'int' || f.kind === 'bigint' || (f.kind === 'id' && (f.idType === 'bigserial' || f.idType === 'int'));
   if (!uuid && !integer) return values;
   return values.filter((v) => typeof v !== 'string' || (uuid ? UUID_RE.test(v) : /^-?\d+$/.test(v)));

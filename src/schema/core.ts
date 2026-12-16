@@ -109,11 +109,18 @@ const make = <T, K extends FieldKind>(kind: K): Field<T, K> =>
 // that must be updated atomically by a single upsert. Without it such a
 // collection cannot be declared at all, so it stays invisible to push,
 // diff and doctor.
-export type IdTypeName = 'auto' | 'uuid' | 'objectId' | 'bigserial' | 'string';
+//
+// `uuidv7` is an APP-MINTED, time-ordered UUID (RFC 9562) on every dialect:
+// native `uuid` on Postgres / DuckDB, CHAR(36) on MySQL and SQL Server,
+// TEXT on SQLite, a plain string on Mongo. Monotonic within a process. Pass
+// `dbDefault: true` to also give the Postgres column `DEFAULT uuidv7()`
+// (PostgreSQL 18+) so raw SQL inserts get the same shape. See `uuidv7.ts`.
+// Reference columns pointing at it should be `f.uuid()`.
+export type IdTypeName = 'auto' | 'uuid' | 'uuidv7' | 'objectId' | 'bigserial' | 'string';
 export type IdJsType<T extends IdTypeName> = T extends 'bigserial' ? number : string;
 export interface IdFactory {
   (): Field<string, 'id'>;
-  <T extends IdTypeName>(opts: { type: T }): Field<IdJsType<T>, 'id'>;
+  <T extends IdTypeName>(opts: { type: T; dbDefault?: boolean }): Field<IdJsType<T>, 'id'>;
 }
 
 export const f = {
@@ -126,8 +133,11 @@ export const f = {
   //                             KEY AUTOINCREMENT). JS type becomes `number`, DB
   //                             assigns on insert. Throws at push on Mongo (no
   //                             auto-incrementing scalar id concept).
-  id: (<T extends IdTypeName = 'auto'>(opts?: { type?: T }) => {
+  id: (<T extends IdTypeName = 'auto'>(opts?: { type?: T; dbDefault?: boolean }) => {
     const idType: IdTypeName = opts?.type ?? 'auto';
+    if (opts?.dbDefault && idType !== 'uuidv7') {
+      throw new Error(`[forge] f.id({ dbDefault }) is only for type 'uuidv7' (got '${idType}').`);
+    }
     return new Field<IdJsType<T>, 'id'>({
       kind: 'id',
       optional: false,
@@ -139,6 +149,7 @@ export const f = {
         ? {}
         : { default: { kind: 'autoId' as const } }),
       idType,
+      ...(opts?.dbDefault ? { uuidv7Default: true } : {}),
     });
   }) as IdFactory,
 
@@ -171,14 +182,18 @@ export const f = {
   },
 
   // UUID. JS type `string`. Pass `{ default: 'gen_random_uuid' }` to emit a
-  // DB-side default (PG gen_random_uuid(), MySQL UUID()).
-  uuid: (opts: { default?: 'gen_random_uuid' } = {}) =>
+  // DB-side default (PG gen_random_uuid(), MySQL UUID()), or
+  // `{ default: 'uuidv7' }` for PG 18's `uuidv7()` (Postgres only; other
+  // dialects get no DB default). Also the type for a column that holds
+  // another row's `uuid` / `uuidv7` id, so it is a native uuid on Postgres.
+  uuid: (opts: { default?: 'gen_random_uuid' | 'uuidv7' } = {}) =>
     new Field<string, 'uuid'>({
       kind: 'uuid',
       optional: false,
       unique: false,
       updatedAt: false,
       uuidDefault: opts.default === 'gen_random_uuid',
+      ...(opts.default === 'uuidv7' ? { uuidv7Default: true } : {}),
     }),
 
   // 64-bit integer. JS type `bigint` (use BigInt literals: 1n).

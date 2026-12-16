@@ -269,7 +269,7 @@ export const PostgresDialect: Dialect = {
         // sequence + default + NOT NULL — the column-builder must NOT add a
         // separate default/null clause when it sees this.
         if (field.idType === 'bigserial') return 'bigserial';
-        if (field.idType === 'uuid')      return 'uuid';
+        if (field.idType === 'uuid' || field.idType === 'uuidv7') return 'uuid';
         return 'text';
       case 'objectId':   return 'text'; // FK to a Mongo-style id is text; pure-PG schemas would use uuid
       case 'string':     return 'text';

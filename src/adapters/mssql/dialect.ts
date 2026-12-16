@@ -64,6 +64,10 @@ export const MssqlDialect: Dialect = {
       case 'id':
         if (field.idType === 'bigserial') return 'BIGINT IDENTITY(1,1)';
         if (field.idType === 'uuid')      return 'UNIQUEIDENTIFIER';
+        // CHAR(36), not UNIQUEIDENTIFIER: SQL Server orders a uniqueidentifier
+        // by its LAST byte group first, which throws away v7's time order,
+        // and hands it back upper-case.
+        if (field.idType === 'uuidv7')    return 'CHAR(36)';
         return 'NVARCHAR(255)';
       case 'objectId':   return 'NVARCHAR(255)';
       case 'string':     return 'NVARCHAR(255)';
