@@ -308,7 +308,10 @@ async function resolveRelationFilters(model: ModelDef<any>, tree: WhereTree, opt
   const values = parentOid === storesObjectId(target.fields[owning ? rel.refs : rel.on])
     ? keys.map((k) => k._id)
     : keys.map((k) => String(k._id)).filter((v) => !parentOid || /^[0-9a-f]{24}$/i.test(v));
-  return { kind: 'leaf', field: parentField, op: found ? 'in' : 'nin', value: values };
+  // "No matching related row" includes rows with no link at all: a NOT
+  // around IN keeps them (notIn now skips nulls, as on SQL).
+  const leaf: WhereTree = { kind: 'leaf', field: parentField, op: 'in', value: values };
+  return found ? leaf : { kind: 'not', child: leaf };
 }
 
 // The values of the parent fields the negative relation filters join on, over

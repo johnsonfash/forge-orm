@@ -47,14 +47,15 @@ function compileLeaf(leaf: WhereLeaf): RowPredicate {
 
   switch (op) {
     case 'eq':  return (r) => eqValue(get(r), value, caseInsensitive);
-    case 'ne':  return (r) => !eqValue(get(r), value, caseInsensitive);
+    // not / notIn skip null fields, as SQL does (NULL <> 'x' is not true).
+    case 'ne':  return value == null ? (r) => get(r) != null : (r) => get(r) != null && !eqValue(get(r), value, caseInsensitive);
     case 'lt':  return (r) => cmp(get(r), value) <  0;
     case 'lte': return (r) => cmp(get(r), value) <= 0;
     case 'gt':  return (r) => cmp(get(r), value) >  0;
     case 'gte': return (r) => cmp(get(r), value) >= 0;
 
     case 'in':  return (r) => Array.isArray(value) && value.some((v) => eqValue(get(r), v, caseInsensitive));
-    case 'nin': return (r) => Array.isArray(value) && !value.some((v) => eqValue(get(r), v, caseInsensitive));
+    case 'nin': return (r) => Array.isArray(value) && get(r) != null && !value.some((v) => eqValue(get(r), v, caseInsensitive));
 
     case 'contains':   return (r) => stringOp(get(r), value, caseInsensitive, (a, b) => a.includes(b));
     case 'startsWith': return (r) => stringOp(get(r), value, caseInsensitive, (a, b) => a.startsWith(b));

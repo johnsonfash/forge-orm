@@ -189,7 +189,10 @@ export function buildWhereTree(
     if (key === 'OR') {
       const arr = Array.isArray(value) ? value : [value];
       const inner = arr.map((v) => buildWhereTree(model, v, schema)).filter(notUndef);
-      if (inner.length) children.push({ kind: 'or', children: inner });
+      // `OR: []` is false, as in Prisma: no alternative can hold. It was
+      // dropped, so the rest of the filter alone decided (or, alone, it was
+      // refused as a filter that matches every row).
+      if (inner.length || arr.length === 0) children.push({ kind: 'or', children: inner });
       continue;
     }
     if (key === 'NOT') {
@@ -263,6 +266,16 @@ export function buildWhereTree(
     }
 
     const rel = relations[key];
+    // `{ author: null }`: no related row, as in Prisma. It compiled to a
+    // filter on a column named `author` (an error on SQL, every row on
+    // MongoDB and IndexedDB).
+    if (rel && value === null) {
+      if (rel.kind !== 'one') {
+        throw new Error(`[forge] where.${key} is a list relation; null is not a filter for it. Use { ${key}: { none: {} } }.`);
+      }
+      children.push({ kind: 'relation', relation: key, mode: 'isNot', nested: null });
+      continue;
+    }
     if (rel && value && typeof value === 'object') {
       if (schema && !schema[rel.target]) throw unknownTargetError(model, key, rel.target);
       const targetModel = schema?.[rel.target] ?? model;
@@ -292,6 +305,13 @@ export function buildWhereTree(
           // `_withDeleted` is a directive, not a column. Left in place it
           // compiles to a filter on a column no table has.
           const raw = value[mode];
+          if (raw === undefined) continue;
+          // `is: null` is "no related row" and `isNot: null` "has one". Both
+          // compiled to the opposite: a null inner filter reads as "any row".
+          if (raw === null && (mode === 'is' || mode === 'isNot')) {
+            children.push({ kind: 'relation', relation: key, mode: mode === 'is' ? 'isNot' : 'is', nested: null });
+            continue;
+          }
           let withDeleted = false;
           let inner = raw;
           if (raw && typeof raw === 'object' && !Array.isArray(raw) && '_withDeleted' in raw) {
@@ -300,6 +320,13 @@ export function buildWhereTree(
             inner = Object.keys(rest).length ? rest : undefined;
           }
           const nested = buildWhereTree(targetModel, inner, schema) ?? null;
+          // `every: {}` holds for every parent (each child matches nothing
+          // more than itself). It compiled like `some: {}`, dropping parents
+          // with no children.
+          if (mode === 'every' && nested === null && !withDeleted) {
+            children.push({ kind: 'and', children: [] });
+            continue;
+          }
           children.push({
             kind: 'relation', relation: key, mode, nested,
             ...(withDeleted ? { withDeleted: true } : {}),

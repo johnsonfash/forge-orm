@@ -163,7 +163,14 @@ A `null` value triggers the null-aware path: `IS NULL` on SQL, native
 | Postgres | `"t"."status" <> $1` (or `IS NOT NULL` if the value is null) |
 | MySQL | `` `t`.`status` <> ? `` |
 | SQLite | `"t"."status" <> ?` |
-| Mongo | `{ status: { $ne: 'DRAFT' } }` |
+| Mongo | `{ status: { $nin: ['DRAFT', null] } }` |
+
+`not` and `notIn` skip rows where the column is null, on every database,
+as SQL does (`NULL <> 'DRAFT'` is not true) and as Prisma does. Before
+2026-12 MongoDB and IndexedDB returned those rows too. To include them, say
+so: `OR: [{ status: { not: 'DRAFT' } }, { status: null }]`. A whole-filter
+`NOT { … }` is a plain negation on MongoDB / IndexedDB and still keeps
+null rows there; on SQL it drops them.
 
 `not` also accepts a nested filter object: `{ status: { not: { in: ['DRAFT', 'ARCHIVED'] } } }`.
 That compiles by inverting the inner sub-tree (`NOT (status IN (…))` /
@@ -375,8 +382,9 @@ await db.post.findMany({
 ```
 
 `AND`, `OR`, and `NOT` accept either a single filter object or an
-array of them. Empty arrays collapse — `OR: []` is dropped from the
-tree rather than translated to literal `FALSE`. The IR emits:
+array of them. `OR: []` is false, as in Prisma: it matches no row, on its
+own or beside other keys (before 2026-12 it was dropped, so the other keys
+alone decided). `AND: []` and `NOT: []` add nothing. The IR emits:
 
 | Tree | PG emit | Mongo |
 |---|---|---|

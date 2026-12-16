@@ -56,5 +56,8 @@ export async function resolveRelationFilters(
   const rows = await cursorScan(db, { storeName: target.collection, plan: planSelect(target, { kind: 'and', children: parts }) });
   const keys = [...new Set(rows.map((r) => r[childKey]))];
   const found = tree.mode === 'some' || tree.mode === 'is' || (tree.mode === 'every' && !negate);
-  return { kind: 'leaf', field: parentField, op: found ? 'in' : 'nin', value: keys };
+  // "No matching related row" includes rows with no link at all: a NOT
+  // around IN keeps them (notIn now skips nulls, as on SQL).
+  const leaf: WhereTree = { kind: 'leaf', field: parentField, op: 'in', value: keys };
+  return found ? leaf : { kind: 'not', child: leaf };
 }

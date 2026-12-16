@@ -132,6 +132,17 @@ throw, and an unknown nested op throws. *Breaking:* an owning `connect`
 reads the target first (one more round trip); code relying on any of the
 silent no-ops now throws or writes. Tests: `nested-write-ops.spec.ts`.
 
+**Fixed: null and empty relation filters were inverted or dropped.**
+`{ author: { is: null } }` returned rows that HAVE an author and
+`isNot: null` rows that do not; `{ author: null }` was a database error on
+SQL and matched every row on MongoDB / IndexedDB; `{ posts: { every: {} } }`
+dropped parents with no posts. `OR: []` is now false, as in Prisma (it was
+dropped, so `{ tenant_id, OR: [] }` matched — and `deleteMany` deleted —
+the whole tenant). `not` / `notIn` skip null columns on MongoDB and
+IndexedDB, as on SQL. *Breaking (MongoDB):* `{ field: { not: x } }` no
+longer returns documents where `field` is null or missing.
+Tests: `null-filters.spec.ts`.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and

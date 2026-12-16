@@ -64,6 +64,8 @@ function compileWhereNode(model: ModelDef<any>, tree: WhereTree, lk?: LookupCtx)
       return mergeConjunction(parts);
     }
     case 'or':
+      // An OR with no alternatives is false (`OR: []`); Mongo refuses `$or: []`.
+      if (tree.children.length === 0) return { _id: { $in: [] } };
       return { $or: tree.children.map((c) => compileWhereNode(model, c, lk)) };
     case 'not':
       return { $nor: [compileWhereNode(model, tree.child, lk)] };
@@ -233,17 +235,21 @@ function compileLeaf(
         ? { $regex: '^' + escapeRegex(leaf.value) + '$', $options: 'i' }
         : { $eq: coerce(leaf.value) };
       return out;
+    // not / notIn skip rows where the field is null or missing, as SQL
+    // (and Prisma on SQL) does: NULL <> 'x' is not true. MongoDB's $ne / $nin
+    // matched them, so the same filter returned more rows here.
     case 'ne':
+      if (leaf.value == null) { out[dbKey] = { $ne: null }; return out; }
       out[dbKey] = leaf.caseInsensitive && typeof leaf.value === 'string'
-        ? { $not: { $regex: '^' + escapeRegex(leaf.value) + '$', $options: 'i' } }
-        : { $ne: coerce(leaf.value) };
+        ? { $not: { $regex: '^' + escapeRegex(leaf.value) + '$', $options: 'i' }, $ne: null }
+        : { $nin: [coerce(leaf.value), null] };
       return out;
     case 'in':
       out[dbKey] = leaf.caseInsensitive && (leaf.value as any[]).every((v) => typeof v === 'string')
         ? { $in: (leaf.value as string[]).map((v) => new RegExp('^' + escapeRegex(v) + '$', 'i')) }
         : { $in: (leaf.value as any[]).map(coerce) };
       return out;
-    case 'nin':      out[dbKey] = { $nin: (leaf.value as any[]).map(coerce) }; return out;
+    case 'nin':      out[dbKey] = { $nin: [...(leaf.value as any[]).map(coerce), null] }; return out;
     case 'lt':       out[dbKey] = { $lt: coerce(leaf.value) }; return out;
     case 'lte':      out[dbKey] = { $lte: coerce(leaf.value) }; return out;
     case 'gt':       out[dbKey] = { $gt: coerce(leaf.value) }; return out;

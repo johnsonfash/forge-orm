@@ -200,7 +200,8 @@ describe('relation filters on Mongo', () => {
     ['none', { posts: { none: { status: 'PUBLISHED' } } }, ['u3', 'u4']],
     // u3's only published post is soft-deleted, so its live posts are all drafts.
     ['every', { posts: { every: { status: 'DRAFT' } } }, ['u3', 'u4']],
-    ['every, no filter', { posts: { every: {} } }, ['u1', 'u2', 'u3']],
+    // every: {} holds for every user, u4 (no posts) included, as in Prisma.
+    ['every, no filter', { posts: { every: {} } }, ['u1', 'u2', 'u3', 'u4']],
     ['nested some', { posts: { some: { comments: { some: { body: 'b' } } } } }, ['u1', 'u2']],
     ['inside OR', { OR: [{ email: 'u4@x' }, { posts: { some: { rank: { gt: 4 } } } }] }, ['u2', 'u4']],
   ];
@@ -213,7 +214,8 @@ describe('relation filters on Mongo', () => {
     expect(calls.filter((c) => c.op === 'aggregate').every((c) => c.arg.some((s: any) => s.$group))).toBe(true);
   });
 
-  test.each(cases)('%s: the $lookup form returns the same rows', async (_n, where, expected) => {
+  // every: {} is no condition at all, so it has no $lookup.
+  test.each(cases.filter((c) => c[0] !== 'every, no filter'))('%s: the $lookup form returns the same rows', async (_n, where, expected) => {
     const { db } = fakeDb(DATA());
     const pipeline = compileSelectPipeline(users({ where, orderBy: { id: 'asc' } }), SC.user);
     expect(pipeline.some((s) => s.$lookup)).toBe(true);

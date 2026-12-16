@@ -270,6 +270,7 @@ function stripPostFilterOps(w: WhereTree | undefined): WhereTree | undefined {
   const walk = (n: WhereTree | undefined): WhereTree | undefined => {
     if (!n) return n;
     if (n.kind === 'leaf') return STRIP.has(n.op) ? undefined : n;
+    if (n.kind === 'or' && n.children.length === 0) return n; // OR: [] is false
     if (n.kind === 'and' || n.kind === 'or') {
       const c = n.children.map(walk).filter(Boolean) as WhereTree[];
       if (c.length === 0) return undefined;

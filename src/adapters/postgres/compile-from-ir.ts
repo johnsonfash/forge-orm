@@ -104,6 +104,8 @@ function compileWhereNode(ctx: CompileCtx, tree: WhereTree): string {
       return `(${parts.join(' AND ')})`;
     }
     case 'or': {
+      // An OR with no alternatives is false (`OR: []`).
+      if (tree.children.length === 0) return '1=0';
       const parts = tree.children.map((c) => compileWhereNode(ctx, c)).filter(notEmpty);
       if (parts.length === 0) return '';
       if (parts.length === 1) return parts[0];
