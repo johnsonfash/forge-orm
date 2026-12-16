@@ -1,4 +1,5 @@
-import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts } from '../types';
+import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts, TransactionOptions } from '../types';
+import { refuseIsolation } from '../types';
 import * as rawSql from '../../raw-sql';
 import * as execMod from './execute';
 import * as compileIr from './compile-from-ir';
@@ -249,7 +250,8 @@ export class MysqlAdapter implements Adapter {
     return result.affectedRows ?? 0;
   }
 
-  async $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T> {
+  async $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T> {
+    refuseIsolation('MySQL', opts);
     return this.driver.transaction((session: MysqlQueryable) => fn(session));
   }
 

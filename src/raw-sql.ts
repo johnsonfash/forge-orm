@@ -83,6 +83,28 @@ export interface CompiledRawSql {
   params: unknown[];
 }
 
+/**
+ * Inline a fragment into a statement being built: its values go on the end
+ * of `params` and its placeholders are numbered after the ones already
+ * there. Used when a fragment is a column VALUE (`INSERT ... VALUES ((SELECT
+ * ...))`, `SET x = (...)`).
+ */
+export function inlineFragment(frag: SqlFragment, params: unknown[]): string {
+  const out: string[] = [];
+  appendFragment(frag, 'postgres', params, out);
+  return out.join('');
+}
+
+/** Non-SQL engines cannot compute a value in the write: refuse a fragment rather than store the object. */
+export function refuseSqlValues(engine: string, data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  for (const v of Object.values(data as Record<string, unknown>)) {
+    if (isSqlFragment(v)) {
+      throw new Error(`[forge:${engine}] a forge.sql fragment as a column value is Postgres-only. Compute the value first and write it.`);
+    }
+  }
+}
+
 export function compileSqlFragment(
   frag: SqlFragment,
   dialect: 'postgres' | 'mysql' | 'sqlite' = 'postgres',

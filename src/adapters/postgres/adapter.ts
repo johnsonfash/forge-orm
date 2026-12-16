@@ -1,4 +1,5 @@
-import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts } from '../types';
+import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts, TransactionOptions } from '../types';
+import { isolationSql } from '../types';
 import * as errorsMod from './errors';
 import * as rawSql from '../../raw-sql';
 import * as driverMod from './driver';
@@ -13,6 +14,15 @@ import {
   executePgInsert,
   executePgSelect,
   executePgUpdate,
+  executePgUpdateBatch,
+  executePgUpdateReturning,
+  executePgUpsertMany,
+  executePgPipeline,
+  executePgSelectWithTotal,
+  executePgGroupByElements,
+  type ElementGroupSpec,
+  type PgPipelineStep,
+  type UpsertManyOp,
   type PgExecOpts,
   type PgPoolHandle,
 } from './execute';
@@ -178,6 +188,39 @@ export class PostgresAdapter implements Adapter {
       () => executePgUpdate(this.handle(opts), node, model, this.pgOpts(opts)),
       (r) => r.count, opts?.semanticOp);
   }
+  // ── One-statement shapes (query audit F2, F3, F5, F7, F8) ──────────
+  /** The wrapper sends updateEach here only for items on different rows (one snapshot). */
+  readonly updateBatchNeedsDisjointRows = true;
+  executeUpdateBatch(nodes: any[], model: any, opts?: ExecOpts) {
+    return this._trackJoined('update', nodes[0]?.model ?? '', `(${nodes.length} updates, one statement)`,
+      () => executePgUpdateBatch(this.handle(opts), nodes, model, this.pgOpts(opts),
+        (fn) => this.$transaction((session) => fn(session as PgPoolHandle))), (r) => r.count);
+  }
+  executeUpdateReturning(node: any, model: any, opts?: ExecOpts) {
+    return this._track('update', node, model,
+      () => executePgUpdateReturning(this.handle(opts), node, model, this.pgOpts(opts)), (r) => r.length);
+  }
+  executeUpsertMany(node: any, model: any, on: string[], update: Record<string, UpsertManyOp>, opts?: ExecOpts) {
+    return this._track('insert', node, model,
+      () => executePgUpsertMany(this.handle(opts), node, model, on, update, this.pgOpts(opts)), (r) => r.count);
+  }
+  executePipeline(steps: PgPipelineStep[], opts?: ExecOpts) {
+    return this._trackJoined('update', steps.map((s) => s.node?.model).join('+'), `(${steps.length} writes, one statement)`,
+      () => executePgPipeline(this.handle(opts), steps, this.pgOpts(opts)), (r) => r.length);
+  }
+  executeSelectWithTotal(node: any, countNode: any, model: any, opts?: ExecOpts) {
+    return this._track('select', node, model,
+      () => executePgSelectWithTotal(this.handle(opts), node, countNode, model, this.pgOpts(opts)), (r) => r.rows.length);
+  }
+  executeGroupByElements(node: any, spec: ElementGroupSpec, model: any, opts?: ExecOpts) {
+    return this._track('select', node, model,
+      () => executePgGroupByElements(this.handle(opts), node, spec, model, this.pgOpts(opts)), (r) => r.length);
+  }
+  private _trackJoined<T>(op: 'update', model: string, sql: string, exec: () => Promise<T>, countRows: (r: T) => number): Promise<T> {
+    if (!this.emitter.hasListeners()) return exec();
+    return this.emitter.track({ adapter: 'postgres', model, op, sql, params: [] }, exec, countRows);
+  }
+
   executeDelete(node: any, model: any, opts?: ExecOpts) {
     return this._track('delete', node, model,
       () => executePgDelete(this.handle(opts), node, model, this.pgOpts(opts)),
@@ -248,7 +291,7 @@ export class PostgresAdapter implements Adapter {
       if (field?.kind === 'bytes' && v != null) {
         out[k] = bytesForDriver(model?.collection ?? '?', k, field.maxBytes, v);
       } else if (field && (field.kind === 'json' || field.kind === 'embed' || field.kind === 'embedMany')
-          && v != null && typeof v === 'object') {
+          && v != null && typeof v === 'object' && !rawSql.isSqlFragment(v)) {
         // postgres.js serialises json/jsonb parameters itself; see PostgresDriver.jsonParams.
         out[k] = this._driver?.jsonParams === 'value' ? v : JSON.stringify(v);
       } else {
@@ -293,7 +336,8 @@ export class PostgresAdapter implements Adapter {
 
   // Driver owns the transaction model (pg PoolClient / postgres.js sql.begin);
   // the session it yields is threaded back via ExecOpts.session.
-  async $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T> {
-    return this.driver.transaction((session: PgQueryable) => fn(session));
+  async $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T> {
+    const level = isolationSql(opts);
+    return this.driver.transaction((session: PgQueryable) => fn(session), level ? `ISOLATION LEVEL ${level}` : undefined);
   }
 }

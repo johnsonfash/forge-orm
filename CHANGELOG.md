@@ -9,6 +9,38 @@ SQL Server — one code path, no codegen, no external query engine.
 UUIDv7 primary keys, and Postgres fixes found porting an application from
 MongoDB.
 
+Fewer round trips on Postgres (asked for by an application's query audit):
+
+- **`$transaction(fn, { isolationLevel })`** opens at the level in the
+  `BEGIN` itself (`BEGIN ISOLATION LEVEL REPEATABLE READ`), one statement
+  instead of a `BEGIN` plus `SET TRANSACTION`. Nested calls join the open
+  transaction and keep its level. Engines without isolation control refuse
+  an explicit level instead of ignoring it.
+- **`updateEach` is one statement on Postgres** when every item names a
+  different row by primary key (each item a data-modifying CTE). Items that
+  touch the same row still run in order, each seeing the last.
+- **`updateManyAndReturn`**: one `UPDATE ... RETURNING` that hands back the
+  rows written (a read, update and read-back in one transaction elsewhere).
+- **`createManyAndReturn`**: with `skipDuplicates`, only the rows actually
+  inserted come back (Postgres, SQLite, DuckDB).
+- **`upsertMany({ data, on, update })`**: one `INSERT ... ON CONFLICT (on) DO
+  UPDATE`, with per-column `'set' | 'increment' | 'max' | 'min'` taking the
+  incoming row's value. Rows in one call with the same key are refused.
+- **`max` / `min` on dateTime columns** (`lastReadAt: { max: at }`): a
+  watermark that only moves forward, in the write itself.
+- **`db.$pipeline((p) => [...])`**: several creates / updates / deletes, any
+  models, as ONE statement of data-modifying CTEs on Postgres, or one
+  transaction elsewhere. The steps share one snapshot, so they must not
+  depend on each other or write the same row.
+- **`findManyAndCount(args)`** returns `[rows, total]` in one round trip on
+  Postgres, an empty page included.
+- **`groupByElements({ array, by, _count, _sum, ... })`** groups the
+  elements of a JSON list column across the matching rows in SQL
+  (`jsonb_array_elements`); other engines add the lists up in JS.
+- **A `forge.sql` fragment as a column value** on Postgres (`balance:
+  forge.sql`(SELECT ...) + ${amount}``) is computed by the database in
+  the same INSERT or UPDATE. Other engines refuse it.
+
 - **`f.id({ type: 'uuidv7' })` — time-ordered UUID keys (RFC 9562).** Minted
   app-side before the insert (so batches and nested writes know their ids),
   monotonic within a process (a 12-bit per-millisecond counter; a clock

@@ -1,4 +1,5 @@
-import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts } from '../types';
+import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts, TransactionOptions } from '../types';
+import { refuseIsolation } from '../types';
 import * as rawSql from '../../raw-sql';
 import * as execMod from './execute';
 import * as compileIr from './compile-from-ir';
@@ -239,7 +240,8 @@ export class SqliteAdapter implements Adapter {
     return this._tx.active;
   }
 
-  async $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T> {
+  async $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T> {
+    refuseIsolation('SQLite', opts, 'Serializable');
     return this._tx.run(async () => {
       await this.db.exec('BEGIN');
       try {

@@ -1,3 +1,4 @@
+import { refuseSqlValues } from '../raw-sql';
 import type { ClientSession, Collection, Document } from 'mongodb';
 import { assertKnownArgs, FIND_ARGS } from '../ir/build/paging';
 import { checkCreateRow, withDateValues } from '../ir/build/value-check';
@@ -721,7 +722,13 @@ export class CollectionWrapper<
    * ELEMENTS, which are not the column's own type.
    */
   private _coerceUpdateSet(node: UpdateNode): UpdateNode {
-    if (this.adapter.kind === 'mongo') return node;
+    if (this.adapter.kind === 'mongo') {
+      refuseSqlValues('mongo', node.set);
+      return node;
+    }
+    // A date clamp (max / min) goes in the column's stored form, like a set.
+    if (node.max) node.max = this.adapter.coerceInbound(this.model, node.max);
+    if (node.min) node.min = this.adapter.coerceInbound(this.model, node.min);
     if (!node.set || Object.keys(node.set).length === 0) return node;
     node.set = this.adapter.coerceInbound(this.model, node.set);
     return node;
@@ -1140,7 +1147,11 @@ export class CollectionWrapper<
       ));
     });
     const batch = this.adapter.executeUpdateBatch?.bind(this.adapter);
-    if (batch) {
+    // Postgres runs the whole batch as ONE statement (F2), where every item
+    // sees the same snapshot: fine when each item names a different row by
+    // its key (the common shape: one row, one computed value), wrong when
+    // a later item must see an earlier one's write. Those run in order.
+    if (batch && (!this.adapter.updateBatchNeedsDisjointRows || (nodes.length > 1 && this._disjointByKey(items)))) {
       return batch(nodes, this.model, { session: this.session });
     }
     return runAtomic(this.adapter, this.session, async (s) => {
@@ -1150,6 +1161,347 @@ export class CollectionWrapper<
       }
       return { count };
     });
+  }
+
+  /** True when every item names its row by primary key and no two name the same row. */
+  private _disjointByKey(items: ReadonlyArray<{ where?: any }>): boolean {
+    const pk = this._pkField();
+    const seen = new Set<string>();
+    for (const it of items) {
+      const v = it.where?.[pk];
+      if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'bigint') return false;
+      const k = String(v);
+      if (seen.has(k)) return false;
+      seen.add(k);
+    }
+    return true;
+  }
+
+  /**
+   * `updateMany` that hands back the rows it wrote (Prisma's
+   * `updateManyAndReturn`). One `UPDATE ... RETURNING` on Postgres (F3);
+   * elsewhere the matching keys are read, the update runs, and the rows are
+   * read back, inside one transaction.
+   */
+  async updateManyAndReturn<A extends {
+    where?: WhereInput<F>;
+    data: IUpdate<F, R>;
+    select?: ISelect<F, R, SM>;
+    omit?: { [K in keyof F]?: boolean };
+  }>(args: A): Promise<Find1<F, R, A, SM>[]> {
+    assertKnownArgs('updateManyAndReturn', args, ['where', 'data', 'select', 'omit']);
+    this._assertWritable('updateManyAndReturn');
+    this._assertStrictWhere(args.where);
+    const ret = this.adapter.executeUpdateReturning?.bind(this.adapter);
+    if (ret && !this._needsRead(args.data)) {
+      const node = this._coerceUpdateSet(buildUpdate(
+        this._modelKey(), this.model,
+        { where: args.where, data: this._applyUpdatedAt(args.data), many: true },
+        schema as any,
+      ));
+      const rows = await ret(node, this.model, { session: this.session });
+      const out: any[] = [];
+      for (const r of rows) out.push(await this._returnOne(r, args as any));
+      return out;
+    }
+    return runAtomic(this.adapter, this.session, async (s) => {
+      const w = this._bound(s);
+      const pk = this._pkField();
+      const all = this._softDeleteField() ? { _withDeleted: true } : {};
+      const hit = await w._find({ where: { ...(args.where as any), ...all }, select: { [pk]: true } }, undefined);
+      if (hit.length === 0) return [];
+      const keys = hit.map((r: any) => r[pk]);
+      await w.updateMany({ where: { [pk]: { in: keys } } as any, data: args.data });
+      return w._find({ where: { [pk]: { in: keys }, ...all }, select: args.select, omit: args.omit }, undefined);
+    }) as Promise<Find1<F, R, A, SM>[]>;
+  }
+
+  /**
+   * `createMany` that hands back the rows it inserted (Prisma's
+   * `createManyAndReturn`). With `skipDuplicates`, only the rows that were
+   * actually written come back, so a caller can tell new from already-there
+   * without reading first (F4). Postgres, SQLite and DuckDB (RETURNING);
+   * other engines take it without skipDuplicates.
+   */
+  async createManyAndReturn<A extends {
+    data: ICreate<F, R>[];
+    skipDuplicates?: boolean;
+    select?: ISelect<F, R, SM>;
+    omit?: { [K in keyof F]?: boolean };
+  }>(args: A): Promise<Find1<F, R, A, SM>[]> {
+    assertKnownArgs('createManyAndReturn', args, ['data', 'skipDuplicates', 'select', 'omit']);
+    this._assertWritable('createManyAndReturn');
+    if (!Array.isArray(args.data) || args.data.length === 0) return [];
+    const returning = ['postgres', 'sqlite', 'duckdb'].includes(this.adapter.kind);
+    if (args.skipDuplicates && !returning) {
+      throw new Error(
+        `[forge:${this.adapter.kind}] createManyAndReturn with skipDuplicates needs INSERT ... RETURNING ` +
+        '(Postgres, SQLite, DuckDB). Use createMany, then read the rows.',
+      );
+    }
+    const rows = args.data.map((d) => {
+      const row = withDateValues(this.model, this._fillAutoId(d));
+      checkCreateRow(this.model, row);
+      return this.adapter.coerceInbound(this.model, row);
+    });
+    const node = buildInsert(this._modelKey(), this.model, { rows, skipDuplicates: args.skipDuplicates }, schema as any);
+    const { docs } = await this.adapter.executeInsert(node, this.model, { session: this.session });
+    const out: any[] = [];
+    for (const d of docs) out.push(await this._returnOne(d, args as any));
+    return out;
+  }
+
+  /**
+   * Insert every row, or update the one already there with the same `on`
+   * key: one `INSERT ... ON CONFLICT (on) DO UPDATE` on Postgres (F5), the
+   * rows one `upsert` at a time in one transaction elsewhere.
+   *
+   * `update` says what happens to each column of an existing row, with the
+   * value from the incoming row: 'set' (take it), 'increment' (add it),
+   * 'max' / 'min' (keep the larger / smaller; numbers and dates). Columns not
+   * named keep their stored value. `on` must be a unique key; two rows in
+   * one call with the same key are refused (Postgres cannot update a row
+   * twice in one statement).
+   */
+  async upsertMany(args: {
+    data: ICreate<F, R>[];
+    on: Array<keyof F & string>;
+    update: { [K in keyof F]?: 'set' | 'increment' | 'max' | 'min' };
+  }): Promise<{ count: number }> {
+    assertKnownArgs('upsertMany', args, ['data', 'on', 'update']);
+    this._assertWritable('upsertMany');
+    if (!Array.isArray(args.data) || args.data.length === 0) return { count: 0 };
+    if (!Array.isArray(args.on) || args.on.length === 0) throw new Error('[forge] upsertMany needs `on`: the unique key columns.');
+    const update = (args.update ?? {}) as Record<string, 'set' | 'increment' | 'max' | 'min'>;
+    for (const [k, op] of Object.entries(update)) {
+      if (!(k in this.model.fields)) throw new Error(`[forge] upsertMany: '${k}' is not a field of '${this.model.collection}'.`);
+      if (!['set', 'increment', 'max', 'min'].includes(op)) throw new Error(`[forge] upsertMany: unknown op '${String(op)}' for '${k}'.`);
+    }
+    const seen = new Set<string>();
+    for (const d of args.data as any[]) {
+      const key = JSON.stringify(args.on.map((c) => (d[c] instanceof Date ? d[c].toISOString() : d[c] ?? null)));
+      if (seen.has(key)) throw new Error(`[forge] upsertMany: two rows share the key ${key} on (${args.on.join(', ')}).`);
+      seen.add(key);
+    }
+    const native = this.adapter.executeUpsertMany?.bind(this.adapter);
+    if (native) {
+      const rows = args.data.map((d) => {
+        const row = withDateValues(this.model, this._fillAutoId(d));
+        checkCreateRow(this.model, row);
+        return this.adapter.coerceInbound(this.model, row);
+      });
+      const node = buildInsert(this._modelKey(), this.model, { rows, skipDuplicates: true }, schema as any);
+      node.countOnly = true;
+      return native(node, this.model, args.on, update, { session: this.session });
+    }
+    return runAtomic(this.adapter, this.session, async (s) => {
+      const w = this._bound(s);
+      for (const d of args.data as any[]) {
+        const where: any = {};
+        for (const c of args.on) where[c] = d[c];
+        const data: any = {};
+        for (const [k, op] of Object.entries(update)) {
+          if (d[k] === undefined) continue;
+          data[k] = op === 'set' ? d[k] : { [op]: d[k] };
+        }
+        await w.upsert({ where, create: d, update: data, select: false } as any);
+      }
+      return { count: args.data.length };
+    });
+  }
+
+  /**
+   * One step of `db.$pipeline` compiled to IR, or null when this write
+   * cannot go into one statement (nested writes, a write the database
+   * cannot do in SQL, soft-delete, cascades forge runs itself).
+   */
+  _pipelineStep(op: string, args: any): { kind: 'insert' | 'update' | 'delete'; node: any; model: any; returns: 'rows' | 'count' } | null {
+    const mk = this._modelKey();
+    if (op === 'create' || op === 'createMany') {
+      this._assertWritable(op);
+      const list = op === 'create' ? [args.data] : args.data;
+      if (!Array.isArray(list) || list.length === 0) return null;
+      for (const d of list) {
+        if (this._splitNestedWrites(d, true).nested.length > 0) return null;
+      }
+      const rows = list.map((d: any) => {
+        const row = withDateValues(this.model, this._fillAutoId(d));
+        checkCreateRow(this.model, row);
+        return this.adapter.coerceInbound(this.model, row);
+      });
+      const node = buildInsert(mk, this.model, { rows, skipDuplicates: op === 'createMany' ? args.skipDuplicates : undefined }, schema as any);
+      if (op === 'createMany') node.countOnly = true;
+      return { kind: 'insert', node, model: this.model, returns: op === 'create' ? 'rows' : 'count' };
+    }
+    if (op === 'update' || op === 'updateMany') {
+      this._assertWritable(op);
+      this._assertStrictWhere(args.where);
+      if (this._needsRead(args.data)) return null;
+      const { scalar, nested } = this._splitNestedWrites(args.data, false);
+      if (nested.length > 0) return null;
+      const node = this._coerceUpdateSet(buildUpdate(
+        mk, this.model,
+        { where: args.where, data: this._applyUpdatedAt(scalar), many: op === 'updateMany' },
+        schema as any,
+      ));
+      return { kind: 'update', node, model: this.model, returns: op === 'update' ? 'rows' : 'count' };
+    }
+    if (op === 'delete' || op === 'deleteMany') {
+      this._assertWritable(op);
+      this._assertStrictWhere(args.where);
+      if (this._softDeleteField() || !this.adapter.capabilities?.nativeCascades) return null;
+      const node = buildDelete(mk, this.model, { where: args.where, many: op === 'deleteMany' }, schema as any);
+      return { kind: 'delete', node, model: this.model, returns: op === 'delete' ? 'rows' : 'count' };
+    }
+    return null;
+  }
+
+  /**
+   * Group the ELEMENTS of a JSON list column (sale lines, order items)
+   * across every matching row: `by` keys and aggregated numbers are read
+   * from each element. On Postgres it is one SQL statement over
+   * `jsonb_array_elements` (F9); elsewhere the list column is read and
+   * added up here, with the same answer.
+   *
+   *   await db.sale.groupByElements({
+   *     array: 'lines', where: { orgId }, by: ['sku'],
+   *     _count: true, _sum: ['qty', 'total'],
+   *     orderBy: { _sum: { total: 'desc' } }, take: 10,
+   *   });
+   *   // [{ sku: 'A1', _count: 4, _sum: { qty: 9, total: 4500 } }, ...]
+   *
+   * Keys come back as text (JSON values read as text), aggregates as numbers.
+   */
+  async groupByElements(args: {
+    array: keyof F & string;
+    where?: WhereInput<F>;
+    by?: string[];
+    _count?: boolean;
+    _sum?: string[];
+    _avg?: string[];
+    _min?: string[];
+    _max?: string[];
+    orderBy?: { _count?: 'asc' | 'desc' } | { [K in '_sum' | '_avg' | '_min' | '_max']?: Record<string, 'asc' | 'desc'> } | Record<string, 'asc' | 'desc'>;
+    take?: number;
+  }): Promise<any[]> {
+    assertKnownArgs('groupByElements', args, ['array', 'where', 'by', '_count', '_sum', '_avg', '_min', '_max', 'orderBy', 'take']);
+    const fd = (this.model.fields as any)[args.array];
+    if (!fd || !['json', 'embedMany'].includes(fd.kind)) {
+      throw new Error(`[forge] groupByElements: '${String(args.array)}' must be a json or embedMany list column of '${this.model.collection}'.`);
+    }
+    const spec = {
+      array: args.array, by: args.by ?? [], count: !!args._count,
+      sum: args._sum ?? [], avg: args._avg ?? [], min: args._min ?? [], max: args._max ?? [],
+      order: null as any, take: args.take,
+    };
+    const ob: any = args.orderBy;
+    if (ob) {
+      const [k, v] = Object.entries(ob)[0] ?? [];
+      if (k === '_count') spec.order = { agg: 'count', dir: v };
+      else if (k && ['_sum', '_avg', '_min', '_max'].includes(k)) {
+        const [field, dir] = Object.entries(v as any)[0] as [string, any];
+        const agg = k.slice(1) as 'sum';
+        if (!spec[agg].includes(field)) throw new Error(`[forge] groupByElements: orderBy ${k}.${field} needs ${field} in ${k}.`);
+        spec.order = { agg, field, dir };
+      } else if (k) {
+        if (!spec.by.includes(k)) throw new Error(`[forge] groupByElements: orderBy '${k}' is not in by.`);
+        spec.order = { agg: 'key', field: k, dir: v };
+      }
+    }
+    this._assertStrictWhere(args.where);
+    const scoped = this._withSoftDeleteFilter({ where: args.where, select: { [args.array]: true } } as any);
+    const native = this.adapter.executeGroupByElements?.bind(this.adapter);
+    if (native) {
+      const node = buildSelect(this._modelKey(), this.model, scoped ?? {}, 'many', schema as any);
+      return native(node, spec, this.model, { session: this.session });
+    }
+    const rows = await this._find(scoped, undefined);
+    const groups = new Map<string, { keys: unknown[]; n: number; acc: Record<string, number[]> }>();
+    for (const r of rows) {
+      const list = Array.isArray(r[args.array]) ? r[args.array] : [];
+      for (const e of list) {
+        if (!e || typeof e !== 'object') continue;
+        const keys = spec.by.map((k) => (e[k] == null ? null : typeof e[k] === 'object' ? JSON.stringify(e[k]) : String(e[k])));
+        const id = JSON.stringify(keys);
+        let g = groups.get(id);
+        if (!g) { g = { keys, n: 0, acc: {} }; groups.set(id, g); }
+        g.n++;
+        for (const k of new Set([...spec.sum, ...spec.avg, ...spec.min, ...spec.max])) {
+          const v = e[k] == null ? NaN : Number(e[k]);
+          if (!Number.isNaN(v)) (g.acc[k] ??= []).push(v);
+        }
+      }
+    }
+    const fns: Record<string, (xs: number[]) => number | null> = {
+      sum: (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) : null),
+      avg: (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null),
+      min: (xs) => (xs.length ? Math.min(...xs) : null),
+      max: (xs) => (xs.length ? Math.max(...xs) : null),
+    };
+    let out = [...groups.values()].map((g) => {
+      const o: any = {};
+      spec.by.forEach((k, i) => { o[k] = g.keys[i]; });
+      if (spec.count) o._count = g.n;
+      for (const fn of ['sum', 'avg', 'min', 'max'] as const) {
+        if (!spec[fn].length) continue;
+        o[`_${fn}`] = Object.fromEntries(spec[fn].map((k: string) => [k, fns[fn](g.acc[k] ?? [])]));
+      }
+      return o;
+    });
+    const o = spec.order as any;
+    const val = (x: any) => (!o ? null : o.agg === 'count' ? x._count : o.agg === 'key' ? x[o.field] : x[`_${o.agg}`][o.field]);
+    out.sort((a, b) => {
+      if (!o) return JSON.stringify(spec.by.map((k) => a[k])) < JSON.stringify(spec.by.map((k) => b[k])) ? -1 : 1;
+      const va = val(a), vb = val(b);
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      const c = va < vb ? -1 : va > vb ? 1 : 0;
+      return o.dir === 'desc' ? -c : c;
+    });
+    if (spec.take != null) out = out.slice(0, spec.take);
+    return out;
+  }
+
+  /** The result of a `$pipeline` row step, shaped like the method's own answer. */
+  async _pipelineResult(op: string, args: any, raw: any[] | number): Promise<any> {
+    if (typeof raw === 'number') return { count: raw };
+    const row = raw[0];
+    if (!row) return null;
+    return this._returnOne(row, args);
+  }
+
+  /**
+   * One page of rows AND the number of rows matching the filter, as
+   * `[rows, total]`. On Postgres that is one round trip (F8); elsewhere the
+   * page and a count.
+   */
+  async findManyAndCount<A extends {
+    where?: WhereInput<F>;
+    select?: ISelect<F, R, SM>;
+    include?: IInclude<R, SM>;
+    omit?: { [K in keyof F]?: boolean };
+    orderBy?: OrderByInput<F> | OrderByInput<F>[];
+    take?: number;
+    limit?: number;
+    skip?: number;
+    offset?: number;
+  }>(args: A & NoBothSelectInclude<A> = {} as any): Promise<[Find1<F, R, A, SM>[], number]> {
+    assertKnownArgs('findManyAndCount', args, ['where', 'select', 'include', 'omit', 'orderBy', 'take', 'limit', 'skip', 'offset']);
+    const run = this.adapter.executeSelectWithTotal?.bind(this.adapter);
+    if (run) {
+      this._assertStrictWhere((args as any).where);
+      const mk = this._modelKey();
+      const scoped = this._withSoftDeleteFilter(args as any);
+      const node = buildSelect(mk, this.model, scoped ?? {}, 'many', schema as any);
+      const countNode = buildCount(mk, this.model, { where: (scoped as any)?.where }, schema as any);
+      const keyed = withJoinKeys(node);
+      const { rows, total } = await run(keyed.node, countNode, this.model, { session: this.session });
+      stripKeys(rows, keyed.added);
+      return [rows as any, total];
+    }
+    const rows = await this.findMany(args as any);
+    const total = await this.count({ where: (args as any).where });
+    return [rows as any, total];
   }
 
   async upsert<A extends {

@@ -2,6 +2,7 @@ import { checkFieldValue, toDateValue } from './value-check';
 import type { ModelDef } from '../../schema/types';
 import type { UpdateNode } from '../types';
 import { isBytesInput } from '../../bytes';
+import { isSqlFragment } from '../../raw-sql';
 
 // Build the UPDATE half of an UpdateNode IR (set/increment/multiply/push/unset
 // fragments) from a Prisma-shape `data` object.
@@ -15,10 +16,10 @@ export interface UpdateDataFragment {
   increment?: Record<string, number | bigint>;
   multiply?: Record<string, number | bigint>;
   divide?: Record<string, number | bigint>;
-  /** Clamp upwards: write the value only when it exceeds what is stored. */
-  max?: Record<string, number | bigint>;
-  /** Clamp downwards. */
-  min?: Record<string, number | bigint>;
+  /** Clamp upwards: write the value only when it exceeds what is stored. Numbers and dates. */
+  max?: Record<string, number | bigint | Date>;
+  /** Clamp downwards. Numbers and dates. */
+  min?: Record<string, number | bigint | Date>;
   push?: Record<string, any>;
   /** `push: { each, slice }` — keep the first (n > 0) or last (n < 0) n after appending. */
   pushSlice?: Record<string, number>;
@@ -65,7 +66,7 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
       // The driver then rejected it ("can only bind numbers, strings,
       // bigints, buffers, and null"), so a plain bytes assignment through
       // `update` could not work at all.
-      !isBytesInput(v) &&
+      !isBytesInput(v) && !isSqlFragment(v) &&
       (v as any)._bsontype === undefined && (v as any).__forge === undefined
     ) {
       const kind = (model.fields?.[key] as any)?.kind;
@@ -103,7 +104,9 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
           );
         }
         const op = opKeys[0];
-        if (NUMERIC_OPS.has(op) && !NUMERIC_KINDS.has(kind)) {
+        // max / min also clamp a date: `lastReadAt: { max: at }` moves a
+        // watermark forward and never back, in the write itself (F6).
+        if (NUMERIC_OPS.has(op) && !NUMERIC_KINDS.has(kind) && !(kind === 'dateTime' && (op === 'max' || op === 'min'))) {
           throw new Error(
             `[forge] '${op}' is only valid on numeric columns — ` +
             `'${model.collection}.${key}' is ${kind}.`,
@@ -154,11 +157,11 @@ export function buildUpdateData(model: ModelDef<any>, data: any): UpdateDataFrag
         continue;
       }
       if ('max' in v) {
-        (out.max ??= {})[key] = numOperand(model, key, kind, 'max', v.max);
+        (out.max ??= {})[key] = kind === 'dateTime' ? dateOperand(model, key, 'max', v.max) : numOperand(model, key, kind, 'max', v.max);
         continue;
       }
       if ('min' in v) {
-        (out.min ??= {})[key] = numOperand(model, key, kind, 'min', v.min);
+        (out.min ??= {})[key] = kind === 'dateTime' ? dateOperand(model, key, 'min', v.min) : numOperand(model, key, kind, 'min', v.min);
         continue;
       }
       if ('push' in v) {
@@ -236,6 +239,15 @@ function numOperand(model: ModelDef<any>, key: string, kind: string | undefined,
     throw new Error(`[forge] update ${where}.${op} needs an integer for an int column, got ${n}.`);
   }
   return n;
+}
+
+/** The operand of max / min on a dateTime column: a Date or an ISO string. */
+function dateOperand(model: ModelDef<any>, key: string, op: string, raw: unknown): Date {
+  const d = toDateValue(model, key, raw);
+  if (!(d instanceof Date)) {
+    throw new Error(`[forge] update '${model.collection}.${key}'.${op} needs a date, got ${String(raw)}.`);
+  }
+  return d;
 }
 
 /** `push: { each: [...], slice? }` — an object holding only those keys, `each` a list. */

@@ -26,7 +26,8 @@ export interface PostgresDriver extends PgQueryable {
   readonly kind: Extract<AdapterKind, 'postgres'>;
   // Run `fn` in a transaction; the session it receives is a queryable bound to
   // the same connection (so every executor call inside lands on the txn).
-  transaction<T>(fn: (session: PgQueryable) => Promise<T>): Promise<T>;
+  // `begin` is the text after BEGIN (e.g. 'ISOLATION LEVEL REPEATABLE READ').
+  transaction<T>(fn: (session: PgQueryable) => Promise<T>, begin?: string): Promise<T>;
   // Optional server-side cursor stream. Absent → adapter materialises via query.
   stream?(sql: string, params: unknown[]): AsyncIterable<any>;
   // The same cursor, FETCHing `size` rows per round trip and yielding each
@@ -96,11 +97,11 @@ export function pgDriver(pool: any): PostgresDriver {
   return {
     kind: 'postgres',
     query: async (sql, params) => norm(await pool.query(sql, params)),
-    transaction: async (fn) => {
+    transaction: async (fn, begin) => {
       const client = await pool.connect();
       let broken: Error | undefined;
       try {
-        await client.query('BEGIN');
+        await client.query(begin ? `BEGIN ${begin}` : 'BEGIN');
         const result = await fn({
           query: async (s, p) => norm(await client.query(s, p)),
           // No values → node-postgres uses the simple protocol, which is the
@@ -193,11 +194,14 @@ export function postgresJsDriver(sql: any): PostgresDriver {
     kind: 'postgres',
     jsonParams: 'value',
     query: (text, params) => run(sql, text, params),
-    transaction: (fn) => sql.begin((txSql: any) =>
-      fn({
+    transaction: (fn, begin) => {
+      const body = (txSql: any) => fn({
         query: (text: string, params?: unknown[]) => run(txSql, text, params),
         exec: (text: string) => exec(txSql, text),
-      })),
+      });
+      // postgres.js appends the options string to its own BEGIN.
+      return begin ? sql.begin(begin, body) : sql.begin(body);
+    },
     // postgres.js 3.4+. Older releases have no reserve(), and then a
     // no-transaction migration says so instead of running on a pool.
     ...(typeof sql.reserve === 'function'

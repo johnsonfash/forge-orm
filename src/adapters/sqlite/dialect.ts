@@ -1,3 +1,4 @@
+import { isSqlFragment } from '../../raw-sql';
 import type { FieldDef } from '../../schema/types';
 import type { Dialect } from '../postgres/dialect';
 import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
@@ -25,6 +26,9 @@ export const SqliteDialect: Dialect = {
   },
 
   placeholder(params, value) {
+    if (isSqlFragment(value)) {
+      throw new Error('[forge:sqlite] a forge.sql fragment as a column value is Postgres-only. Compute the value first and write it.');
+    }
     params.push(value);
     return '?';
   },

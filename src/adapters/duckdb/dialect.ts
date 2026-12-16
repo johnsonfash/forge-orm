@@ -1,3 +1,4 @@
+import { isSqlFragment } from '../../raw-sql';
 // DuckDB dialect — Postgres-flavoured SQL with a few notable deltas.
 //
 //   * Placeholders: DuckDB accepts BOTH `$1`-style and `?`-style; we use
@@ -24,6 +25,9 @@ export const DuckdbDialect: Dialect = {
   },
 
   placeholder(params, value) {
+    if (isSqlFragment(value)) {
+      throw new Error('[forge:duckdb] a forge.sql fragment as a column value is Postgres-only. Compute the value first and write it.');
+    }
     params.push(value);
     return `$${params.length}`;
   },

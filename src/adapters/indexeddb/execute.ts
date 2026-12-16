@@ -487,11 +487,11 @@ export async function executeUpdate(
       if (node.multiply) for (const [f, v] of Object.entries(node.multiply)) patch[f] = arith(patch[f], v, '*');
       if (node.divide) for (const [f, v] of Object.entries(node.divide)) patch[f] = arith(patch[f], v, '/');
       if (node.max) for (const [f, v] of Object.entries(node.max)) {
-        const cur = patch[f] as number | undefined;
+        const cur = patch[f] as any; // a number or a date (F6)
         patch[f] = cur == null || cur < v ? v : cur;
       }
       if (node.min) for (const [f, v] of Object.entries(node.min)) {
-        const cur = patch[f] as number | undefined;
+        const cur = patch[f] as any;
         patch[f] = cur == null || cur > v ? v : cur;
       }
       if (node.addToSet) for (const [f, v] of Object.entries(node.addToSet)) {

@@ -6,7 +6,7 @@ import { schema, SchemaMap } from './schema';
 import { setActiveSchema, type SchemaShape } from './schema/active';
 import { ModelFields, ModelRelations, TypedModel } from './schema/core';
 import type { ModelDef } from './schema/types';
-import type { Adapter, AdapterKind } from './adapters/types';
+import type { Adapter, AdapterKind, TransactionOptions } from './adapters/types';
 import { forgeSql, makeFragment, isSqlFragment, type SqlFragment } from './raw-sql';
 import type { CompiledArtifact } from './compile';
 import {
@@ -109,10 +109,49 @@ type Collections<S extends SchemaShape> = { [K in keyof S]: CollectionFor<S[K], 
 // ForgeDb is generic over the schema map S. `createDb({ schema })` infers S from
 // the passed map, so `db.<yourModel>` is fully typed; with no schema it defaults
 // to the bundled sample's SchemaMap.
+export type { TransactionOptions, IsolationLevel } from './adapters/types';
+
+/** One write of a `$pipeline`: the model, the method and its arguments, not yet run. */
+export interface PipelineStep {
+  readonly __forgePipelineStep: true;
+  readonly model: string;
+  readonly op: PipelineOp;
+  readonly args: any;
+}
+export type PipelineOp = 'create' | 'createMany' | 'update' | 'updateMany' | 'delete' | 'deleteMany';
+type PipelineBuilder<S extends SchemaShape> = {
+  [K in keyof S]: { [O in PipelineOp]: (args: any) => PipelineStep };
+};
+
 export type ForgeDb<S extends SchemaShape = SchemaMap> = Collections<S> & {
   readonly adapter: Adapter;
+  /**
+   * Several writes as ONE statement on Postgres (data-modifying CTEs), or one
+   * transaction elsewhere. Every step runs against the same snapshot: no step
+   * sees another step's write, so use it for writes that do not depend on
+   * each other (an entry and its lines, a stock row and its movement), and
+   * never write the same row in two steps (Postgres applies only one of the
+   * two). The statement is atomic on its own.
+   *
+   *   const [order, { count }] = await db.$pipeline((p) => [
+   *     p.order.create({ data: { ... } }),
+   *     p.item.updateMany({ where: { id: 'x' }, data: { stock: { decrement: 1 } } }),
+   *   ]);
+   *
+   * Results follow the method: create / update / delete give the row (update
+   * and delete give null for no match instead of throwing), the *Many forms
+   * `{ count }`. A step that cannot go into one statement (nested writes,
+   * soft-delete, a write forge has to read for) sends the whole pipeline down
+   * the transaction path.
+   */
+  $pipeline(build: (p: PipelineBuilder<S>) => PipelineStep[]): Promise<any[]>;
   $transaction: {
-    <T>(fn: (tx: ForgeDb<S>) => Promise<T>): Promise<T>;
+    /**
+     * `isolationLevel` opens the transaction at that level in the same
+     * statement as BEGIN (Postgres, MySQL). Inside an open transaction the
+     * call joins it and the level of the outer one stands.
+     */
+    <T>(fn: (tx: ForgeDb<S>) => Promise<T>, opts?: TransactionOptions): Promise<T>;
     /**
      * The array form takes THUNKS, not promises — a query starts the moment it
      * is written, so an array of promises cannot be made atomic and is refused
@@ -249,7 +288,7 @@ const PROXY_PASSTHROUGH = new Set<PropertyKey>([
 const DB_HELPER_KEYS = new Set<string>([
   'adapter', '$models', '$transaction', '$runCommandRaw', '$queryRaw',
   '$executeRaw', '$ping', '$disconnect', '$migrate', '$migrateFiles', '$doctor', '$diff', '$explain',
-  '$on', '$off',
+  '$on', '$off', '$pipeline',
 ]);
 const TX_HELPER_KEYS = new Set<string>([
   'adapter', '$models', '$transaction', '$runCommandRaw', '$queryRaw',
@@ -451,6 +490,7 @@ function makeDb(
       const key = String(prop);
       if (key === 'adapter') return adapter;
       if (key === '$transaction') return $transaction;
+      if (key === '$pipeline') return $pipeline;
       if (key === '$runCommandRaw') return $runCommandRaw;
       if (key === '$queryRaw') return makeRawCaller((frag) => adapter.$queryRaw(frag, rawOpts()));
       if (key === '$executeRaw') return makeRawCaller((frag) => adapter.$executeRaw(frag, rawOpts()));
@@ -489,6 +529,53 @@ function makeDb(
       return DB_HELPER_KEYS.has(key) || modelExists(models, key);
     },
   });
+
+  // ── $pipeline (F7) ──────────────────────────────────────────────────
+  const PIPELINE_OPS = new Set(['create', 'createMany', 'update', 'updateMany', 'delete', 'deleteMany']);
+  const stepBuilder: any = new Proxy({}, {
+    get: (_t, model) => {
+      if (typeof model === 'symbol') return undefined;
+      if (!models[String(model)]) throw unknownModel(String(model), models);
+      return new Proxy({}, {
+        get: (_u, op) => {
+          if (typeof op === 'symbol' || !PIPELINE_OPS.has(String(op))) {
+            throw new Error(`[forge] $pipeline: '${String(op)}' is not a pipeline write. Use one of ${[...PIPELINE_OPS].join(', ')}.`);
+          }
+          return (args: any) => ({ __forgePipelineStep: true, model: String(model), op: String(op), args });
+        },
+      });
+    },
+  });
+  async function $pipeline(build: (p: any) => PipelineStep[]): Promise<any[]> {
+    const steps = build(stepBuilder);
+    if (!Array.isArray(steps) || steps.some((st) => !st || (st as any).__forgePipelineStep !== true)) {
+      throw new Error('[forge] $pipeline takes a function returning steps built from its argument: (p) => [p.order.create({...}), ...].');
+    }
+    if (steps.length === 0) return [];
+    const wrappers = steps.map((st) => root[st.model] as CollectionWrapper<any>);
+    const compiled = adapter.executePipeline && steps.length <= 100
+      ? steps.map((st, i) => (wrappers[i] as any)._pipelineStep(st.op, st.args) as Parameters<NonNullable<Adapter["executePipeline"]>>[0][number] | null)
+      : null;
+    if (compiled && compiled.every((c: unknown) => c !== null)) {
+      const raw = await adapter.executePipeline!(compiled as NonNullable<(typeof compiled)[number]>[], rawOpts());
+      const out: any[] = [];
+      for (let i = 0; i < steps.length; i++) {
+        out.push(await (wrappers[i] as any)._pipelineResult(steps[i].op, steps[i].args, raw[i]));
+      }
+      return out;
+    }
+    // One transaction, the steps in order. update / delete answer null for no
+    // match here too, as they do in the one-statement form.
+    return $transaction(async () => {
+      const out: any[] = [];
+      for (let i = 0; i < steps.length; i++) {
+        const w: any = wrappers[i];
+        const { op, args } = steps[i];
+        out.push(op === 'update' ? await w.updateFirst(args) : op === 'delete' ? await w.deleteFirst(args) : await w[op](args));
+      }
+      return out;
+    });
+  }
 
   // ── $explain ────────────────────────────────────────────────────────
   //
@@ -789,7 +876,7 @@ function makeDb(
   // transaction. Before that, discarding the `tx` argument meant the callback
   // body ran outside the transaction entirely while reading as though it did
   // not, and nothing rolled back.
-  function $transaction(arg: any): any {
+  function $transaction(arg: any, opts?: TransactionOptions): any {
     // Already inside one. This is the common case rather than the exotic one:
     // a repository holds the ambient `db`, not a `tx` handle, so a repository
     // that opens a transaction defensively calls THIS function from inside
@@ -809,7 +896,7 @@ function makeDb(
       } finally {
         state.closed = true;
       }
-    });
+    }, opts);
   }
 
   // Runtime DDL apply for the wasm path. Lazy-imports the migrator so the
@@ -1041,7 +1128,7 @@ function makeDb(
           // transaction, so this joins the open one rather than opening a
           // second — which is what a repository calling $transaction
           // defensively wants to happen.
-          return (a: any) => Array.isArray(a)
+          return (a: any, _opts?: TransactionOptions) => Array.isArray(a)
             ? runWithSession(adapter, session, () => runBatch(a, makeTx(session, state)), state)
             : runWithSession(adapter, session, () => a(makeTx(session, state)), state);
         }

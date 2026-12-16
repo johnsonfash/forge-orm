@@ -56,8 +56,8 @@ export function pgliteDriver(pg: {
     // PGlite is a single in-process database with no pool, so the
     // "session" is the same instance. BEGIN/COMMIT still nest correctly
     // because there is exactly one connection to serialise on.
-    transaction: async (fn) => {
-      await pg.query('BEGIN');
+    transaction: async (fn, begin) => {
+      await pg.query(begin ? `BEGIN ${begin}` : 'BEGIN');
       try {
         const out = await fn(queryable);
         await pg.query('COMMIT');

@@ -173,6 +173,21 @@ export interface Adapter {
    */
   executeUpdateBatch?(nodes: any[], model: any, opts?: ExecOpts): Promise<{ count: number }>;
   executeDelete(node: any, model: any, opts?: ExecOpts): Promise<{ doc?: any; count: number }>;
+  /**
+   * Set when executeUpdateBatch runs every node against ONE snapshot (one
+   * statement): the wrapper then sends it only items on different rows.
+   */
+  readonly updateBatchNeedsDisjointRows?: boolean;
+  /** UPDATE … RETURNING every row written (updateManyAndReturn). Optional. */
+  executeUpdateReturning?(node: any, model: any, opts?: ExecOpts): Promise<any[]>;
+  /** Bulk INSERT … ON CONFLICT (on) DO UPDATE (upsertMany). Optional. */
+  executeUpsertMany?(node: any, model: any, on: string[], update: Record<string, 'set' | 'increment' | 'max' | 'min'>, opts?: ExecOpts): Promise<{ count: number }>;
+  /** Several writes as one statement ($pipeline). Optional. */
+  executePipeline?(steps: Array<{ kind: 'insert' | 'update' | 'delete'; node: any; model: any; returns: 'rows' | 'count' }>, opts?: ExecOpts): Promise<Array<any[] | number>>;
+  /** Group the elements of a JSON list column in SQL (groupByElements). Optional. */
+  executeGroupByElements?(node: any, spec: any, model: any, opts?: ExecOpts): Promise<any[]>;
+  /** A page plus the total of every match, one round trip (findManyAndCount). Optional. */
+  executeSelectWithTotal?(node: any, countNode: any, model: any, opts?: ExecOpts): Promise<{ rows: any[]; total: number }>;
 
   // Post-fetch shaping — _count populates + relation hydration. Both adapters
   // implement the same shape; the wrapper calls this for write-then-project
@@ -188,7 +203,7 @@ export interface Adapter {
   // caller threads through ExecOpts.session to keep every executor call on
   // the same connection / txn. Adapters auto-commit on resolve and roll back
   // on throw.
-  $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T>;
+  $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T>;
 
   // Whether $transaction gives real atomicity on this connection. Absent
   // means yes. Mongo answers false on a standalone server; IndexedDB has no
@@ -233,4 +248,44 @@ export interface Adapter {
 
   // Recompute a materialised view from its source definition.
   refreshView?(model: any, opts?: ExecOpts & { concurrently?: boolean }): Promise<void>;
+}
+
+/** SQL isolation levels, named as Prisma names them. */
+export type IsolationLevel = 'ReadUncommitted' | 'ReadCommitted' | 'RepeatableRead' | 'Serializable';
+
+export interface TransactionOptions {
+  /**
+   * Postgres: sent as part of BEGIN, so it costs no round trip of its own
+   * (a separate `SET TRANSACTION ISOLATION LEVEL` is one more trip per
+   * transaction). SQLite and DuckDB are serializable already and accept
+   * only 'Serializable'. The other adapters refuse the option rather than
+   * ignore it.
+   */
+  isolationLevel?: IsolationLevel;
+}
+
+const ISOLATION_SQL: Record<IsolationLevel, string> = {
+  ReadUncommitted: 'READ UNCOMMITTED',
+  ReadCommitted: 'READ COMMITTED',
+  RepeatableRead: 'REPEATABLE READ',
+  Serializable: 'SERIALIZABLE',
+};
+
+/** The SQL words for a level, or undefined when none was asked for. Throws on an unknown level. */
+export function isolationSql(opts: TransactionOptions | undefined): string | undefined {
+  const lvl = opts?.isolationLevel;
+  if (lvl === undefined) return undefined;
+  const sql = ISOLATION_SQL[lvl];
+  if (!sql) {
+    throw new Error(`[forge] Unknown isolationLevel '${String(lvl)}': use one of ${Object.keys(ISOLATION_SQL).join(', ')}.`);
+  }
+  return sql;
+}
+
+/** For adapters whose engine has one isolation level and no knob to turn. */
+export function refuseIsolation(engine: string, opts: TransactionOptions | undefined, accepted?: IsolationLevel): void {
+  const lvl = opts?.isolationLevel;
+  if (lvl === undefined || lvl === accepted) return;
+  throw new Error(`[forge] ${engine} transactions cannot be opened at isolationLevel '${lvl}'` +
+    (accepted ? ` (they are always ${accepted}).` : '.'));
 }

@@ -1,4 +1,5 @@
-import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts } from '../types';
+import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts, TransactionOptions } from '../types';
+import { refuseIsolation } from '../types';
 import * as errorsMod from './errors';
 import * as rawSql from '../../raw-sql';
 import * as compileIr from './compile-from-ir';
@@ -228,7 +229,8 @@ export class MssqlAdapter implements Adapter {
     return rowCount ?? 0;
   }
 
-  async $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T> {
+  async $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T> {
+    refuseIsolation('SQL Server', opts);
     return this.driver.transaction((qc) => fn(qc));
   }
 }

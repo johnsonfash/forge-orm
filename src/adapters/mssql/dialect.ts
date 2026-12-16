@@ -1,3 +1,4 @@
+import { isSqlFragment } from '../../raw-sql';
 // SQL Server (T-SQL) dialect — bracket identifiers, named @ placeholders,
 // SQL Server type names, BIT for booleans, no native arrays.
 
@@ -19,6 +20,9 @@ export const MssqlDialect: Dialect = {
   },
 
   placeholder(params, value) {
+    if (isSqlFragment(value)) {
+      throw new Error('[forge:mssql] a forge.sql fragment as a column value is Postgres-only. Compute the value first and write it.');
+    }
     // T-SQL uses @-prefixed named parameters. We bind by position via the
     // mssql driver (request.input("p${n}", value)) — see driver.ts.
     params.push(value);

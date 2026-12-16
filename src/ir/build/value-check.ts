@@ -9,13 +9,14 @@
 
 import type { FieldDef, ModelDef } from '../../schema/types';
 import { DbKnownError } from '../../adapters/mongo/errors';
+import { isSqlFragment } from '../../raw-sql';
 
 const INT32 = 2 ** 31;
 const LIST_KINDS = new Set(['embedMany', 'stringArray', 'intArray']);
 
 export function checkFieldValue(model: ModelDef<any>, key: string, v: unknown): void {
   const fd = model.fields?.[key] as FieldDef | undefined;
-  if (!fd || v === undefined) return;
+  if (!fd || v === undefined || isSqlFragment(v)) return;
   const where = `'${model.collection}.${key}'`;
   if (v === null) {
     // Codes as the SQL constraints gave them, so a catch on them still works.

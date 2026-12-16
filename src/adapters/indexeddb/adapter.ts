@@ -1,3 +1,4 @@
+import { refuseSqlValues } from '../../raw-sql';
 // IndexeddbAdapter — implements forge's Adapter contract for the browser
 // (or worker) IndexedDB API.
 //
@@ -17,8 +18,9 @@
 // not part of the stable API).
 
 import type {
-  Adapter, AdapterCapabilities, DbIntrospection, DoctorReport, ExecOpts,
+  Adapter, AdapterCapabilities, DbIntrospection, DoctorReport, ExecOpts, TransactionOptions,
 } from '../types';
+import { refuseIsolation } from '../types';
 import type { SchemaShape } from '../../schema/active';
 import { getActiveSchema } from '../../schema/active';
 import { ForgeEmitter } from '../../events';
@@ -172,7 +174,8 @@ export class IndexeddbAdapter implements Adapter {
   // IDB txns auto-commit on task idle — a shared IDBTransaction can't span
   // an await on a non-IDB promise. v0 runs the callback with `undefined`
   // session; per-op txns give the strongest atomicity IDB supports here.
-  async $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T> {
+  async $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T> {
+    refuseIsolation('IndexedDB', opts);
     return fn(undefined);
   }
 
@@ -181,6 +184,7 @@ export class IndexeddbAdapter implements Adapter {
   }
 
   coerceInbound(model: ModelDef<any>, data: any, opts?: { forCreate?: boolean }): any {
+    refuseSqlValues(this.kind, data);
     return coerceInbound(model, data, opts);
   }
 

@@ -1,6 +1,8 @@
+import { refuseSqlValues } from '../../raw-sql';
 import { clearDefaultClient, DatabaseClient, setDefaultClient } from './client';
 import * as compileIr from './compile-from-ir';
-import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts } from '../types';
+import type { Adapter, AdapterCapabilities, DoctorReport, ExecOpts, TransactionOptions } from '../types';
+import { refuseIsolation } from '../types';
 import { ForgeEmitter } from '../../events';
 import { isDriverInstalled } from '../missing-driver';
 import {
@@ -208,13 +210,15 @@ export class MongoAdapter implements Adapter {
     return applyMongoProjectionAndHydration(rows, model, node, this.mongoOpts(opts));
   }
 
-  $transaction<T>(fn: (session: unknown) => Promise<T>): Promise<T> {
+  $transaction<T>(fn: (session: unknown) => Promise<T>, opts?: TransactionOptions): Promise<T> {
+    refuseIsolation('Mongo', opts);
     // Mongo requires a replica set or mongos for $transaction. Throws there
     // are surfaced verbatim — matches Prisma's behaviour.
     return this._client.transaction(async (session) => fn(session));
   }
 
   coerceInbound(model: any, data: any, _opts?: { forCreate?: boolean }) {
+    refuseSqlValues(this.kind, data);
     // The Mongo helper applies create defaults (now() / autoId) and does
     // id↔_id remap. Update paths pre-filter to scalar-only data; in either
     // case the helper produces a driver-ready document.

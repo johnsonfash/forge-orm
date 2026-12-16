@@ -1,3 +1,4 @@
+import { isSqlFragment, inlineFragment } from '../../raw-sql';
 // Postgres dialect details — quoting, placeholders, type names. Kept in one
 // file so the compiler stays dialect-neutral and MySQL / SQLite can fork by
 // swapping just this.
@@ -258,6 +259,10 @@ export const PostgresDialect: Dialect = {
   },
 
   placeholder(params, value) {
+    // A forge.sql fragment as a VALUE is computed by the database in the
+    // same statement (a balance from the row before it, a number from a
+    // counter) instead of being read first and sent back (F10).
+    if (isSqlFragment(value)) return `(${inlineFragment(value, params)})`;
     params.push(value);
     return `$${params.length}`;
   },
