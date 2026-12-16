@@ -779,6 +779,7 @@ export class CollectionWrapper<
   private async _resolveOwning(splits: Array<{ scalar: any; nested: NestedSpec[] }>): Promise<void> {
     // Keyed by target + FK column: relations() builds fresh objects per call,
     // so two rows' specs for the same relation are not the same object.
+    for (const split of splits) await this._resolveOwningConnects(split);
     const groups = new Map<string, Array<{ split: { scalar: any; nested: NestedSpec[] }; spec: NestedSpec }>>();
     for (const split of splits) {
       for (let i = split.nested.length - 1; i >= 0; i--) {
@@ -845,6 +846,25 @@ export class CollectionWrapper<
     }
   }
 
+  // Owning-side `connect`: find the target by any unique key and point this
+  // row at it. It used to take the id from the connect object (another
+  // unique key was ignored) and, on databases without foreign keys, wrote a
+  // link to a row that did not exist.
+  private async _resolveOwningConnects(split: { scalar: any; nested: NestedSpec[] }): Promise<void> {
+    for (let i = split.nested.length - 1; i >= 0; i--) {
+      const spec = split.nested[i];
+      if (spec.op !== 'connect' || spec.rel.inverse || spec.rel.kind !== 'one') continue;
+      const target = (schema as any)[spec.rel.target] as ModelDef<any> | undefined;
+      if (!target) continue;
+      const where = namedRow(target, spec.data, `connect to ${target.collection}`);
+      const w = this._wrapperFor(target);
+      const found: any = await w.findFirst({ where });
+      if (!found) throw notFoundError(target.collection, where);
+      split.scalar[spec.rel.on] = found[spec.rel.refs] ?? found.id ?? found._id;
+      split.nested.splice(i, 1);
+    }
+  }
+
   async createMany(args: {
     data: ICreate<F, R>[];
     skipDuplicates?: boolean;
@@ -886,6 +906,7 @@ export class CollectionWrapper<
     if (this._needsRead(args.data, orderBy) || this._rereadMisses(args)) return this._updateViaRead(args, _internal) as any;
     const mk = this._modelKey();
     const { scalar, nested } = this._splitNestedWrites(args.data, /*forCreate*/ false);
+    await this._resolveOwningConnects({ scalar, nested });
     const node = this._coerceUpdateSet(buildUpdate(
       mk, this.model,
       {
@@ -1948,30 +1969,43 @@ export class CollectionWrapper<
       // Pure null/undefined on a relation key — ignore (matches Prisma).
       if (value == null) continue;
 
+      if (typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(`[forge] ${this.model.collection}.${key}: a relation takes an object of nested writes ({ connect }, { create }, …).`);
+      }
+      // An op this relation cannot run throws. Unknown ops, a second op
+      // on a to-one, set, owning-side delete / upsert and connect by a
+      // non-id key were dropped without a word.
+      const ops = Object.keys(value).filter((k) => value[k] !== undefined);
+      const allowed = nestedOpsFor(rel, forCreate);
+      for (const k of ops) {
+        if (!allowed.includes(k)) {
+          throw new Error(
+            `[forge] ${this.model.collection}.${key}: '${k}' is not a nested write here. ` +
+            `Allowed${forCreate ? ' in a create' : ''}: ${allowed.join(', ')}.`,
+          );
+        }
+      }
+
       // Owning one-side relation (parent holds FK).
       if (rel.kind === 'one' && !rel.inverse) {
-        if (typeof value !== 'object') continue;
-        if ('connect' in value && value.connect) {
-          const target = value.connect;
-          const fk = target[rel.refs] ?? target.id ?? target._id;
-          if (fk !== undefined) scalar[rel.on] = fk;
-        } else if ('connectOrCreate' in value && value.connectOrCreate) {
-          // Find-or-create on the owning side. Resolves to a FK assignment.
-          nested.push({ rel, op: 'connectOrCreate', data: value.connectOrCreate });
-        } else if ('disconnect' in value && value.disconnect === true) {
-          scalar[rel.on] = null;
-        } else if ('create' in value && value.create) {
-          // Nested create on owning side: create the parent target first,
-          // then connect by id.
-          nested.push({ rel, op: 'create', data: value.create });
-        } else if (!forCreate && 'update' in value && value.update) {
-          nested.push({ rel, op: 'update', data: value.update });
+        if (ops.length > 1) {
+          throw new Error(`[forge] ${this.model.collection}.${key}: give one nested write for a to-one relation, got ${ops.join(', ')}.`);
+        }
+        const op = ops[0];
+        if (op === 'disconnect') {
+          if (value.disconnect !== true && value.disconnect !== false) {
+            throw new Error(`[forge] ${this.model.collection}.${key}.disconnect takes true.`);
+          }
+          if (value.disconnect) scalar[rel.on] = null;
+        } else if (op) {
+          // connect is looked up before the write (a missing target throws,
+          // and any unique key works); the rest run around it.
+          nested.push({ rel, op: op as NestedSpec['op'], data: value[op] });
         }
         continue;
       }
 
       // Inverse-side relations — collect for post-write.
-      if (typeof value !== 'object') continue;
       if (value.create) nested.push({ rel, op: 'create', data: value.create });
       if (value.createMany?.data)
         nested.push({ rel, op: 'createMany', data: value.createMany.data });
@@ -1981,7 +2015,7 @@ export class CollectionWrapper<
         nested.push({ rel, op: 'connectOrCreate', data: value.connectOrCreate });
       if (value.disconnect)
         nested.push({ rel, op: 'disconnect', data: value.disconnect });
-      if (value.set) nested.push({ rel, op: 'set', data: value.set });
+      if (value.set !== undefined) nested.push({ rel, op: 'set', data: value.set });
       // Updates before deletes, as Prisma runs them: a `deleteMany` filter
       // sees the rows as the `update` / `upsert` in the same call left them.
       if (!forCreate) {
@@ -2049,13 +2083,23 @@ export class CollectionWrapper<
         await targetWrapper.createMany({ data: items });
         continue;
       }
+      // A nested write reaches this parent's children only. Without the FK
+      // in the filter, `posts: { deleteMany: {} }` emptied the whole table
+      // and `posts: { delete: { id } }` removed another user's post.
+      const own = (where: any) => {
+        const fk = { [childFkField]: fkValue };
+        const w = definedKeys(where);
+        return w && Object.keys(w).length ? { AND: [w, fk] } : fk;
+      };
+      // A write to one child must name it. `delete: { id: undefined }` had
+      // no filter left but the FK, and removed an arbitrary child.
+      const ownOne = (where: any) => own(namedRow(target, where, `${op} on ${target.collection}`));
       if (op === 'connect') {
+        // Any unique key names the row (connect by a non-id key was skipped).
         const targets = Array.isArray(spec.data) ? spec.data : [spec.data];
         for (const t of targets) {
-          const tId = t[rel.refs] ?? t.id ?? t._id;
-          if (tId == null) continue;
           await targetWrapper.update({
-            where: { id: tId },
+            where: namedRow(target, t, `connect to ${target.collection}`),
             data: { [childFkField]: fkValue },
             select: false,
           } as any);
@@ -2063,25 +2107,68 @@ export class CollectionWrapper<
         continue;
       }
       if (op === 'disconnect') {
+        if (rel.kind === 'one') {
+          if (spec.data !== true) throw new Error(`[forge] disconnect of a to-one relation takes true.`);
+          await targetWrapper.updateMany({ where: own({}), data: { [childFkField]: null } as any });
+          continue;
+        }
         const targets = Array.isArray(spec.data) ? spec.data : [spec.data];
         for (const t of targets) {
-          const tId = t[rel.refs] ?? t.id ?? t._id;
-          if (tId == null) continue;
-          await targetWrapper.update({
-            where: { id: tId } as any,
-            data: { [childFkField]: null } as any,
-            select: false,
-          } as any);
+          await targetWrapper.updateMany({ where: ownOne(t), data: { [childFkField]: null } as any });
         }
         continue;
       }
-      // A nested write reaches this parent's children only. Without the FK
-      // in the filter, `posts: { deleteMany: {} }` emptied the whole table
-      // and `posts: { delete: { id } }` removed another user's post.
-      const own = (where: any) => {
-        const fk = { [childFkField]: fkValue };
-        return where && Object.keys(where).length ? { AND: [where, fk] } : fk;
-      };
+      if (op === 'set') {
+        // Replace the connected set: unlink the children not listed, link
+        // the listed ones. It was skipped without a word.
+        const list: any[] = (Array.isArray(spec.data) ? spec.data : [spec.data])
+          .map((t) => namedRow(target, t, `set on ${target.collection}`));
+        if (!(target.fields[childFkField] as any)?.optional) {
+          throw new Error(
+            `[forge] set on ${target.collection}: '${childFkField}' is required, so the children it drops cannot be unlinked. ` +
+            `Delete them (deleteMany) and connect the rest instead.`,
+          );
+        }
+        const keep = list.length ? { NOT: { OR: list } } : undefined;
+        await targetWrapper.updateMany({ where: keep ? { AND: [keep, { [childFkField]: fkValue }] } : { [childFkField]: fkValue }, data: { [childFkField]: null } as any });
+        for (const t of list) {
+          await targetWrapper.update({ where: t, data: { [childFkField]: fkValue }, select: false } as any);
+        }
+        continue;
+      }
+      if (op === 'delete' && !rel.inverse && rel.kind === 'one') {
+        // Owning to-one: the row this one points at. The FK is cleared
+        // first, so the link never names a deleted row.
+        const ref = parentDoc[rel.on];
+        if (ref == null) throw notFoundError(target.collection, { [rel.refs]: ref });
+        if (!(this.model.fields[rel.on] as any)?.optional) {
+          throw new Error(
+            `[forge] delete of ${target.collection} from ${this.model.collection}: '${rel.on}' is required, ` +
+            `so this row cannot lose it. Delete the ${target.collection} row directly.`,
+          );
+        }
+        const extra = spec.data === true ? {} : definedKeys(spec.data);
+        await this.update({ where: { id: parentDoc._id ?? parentDoc.id } as any, data: { [rel.on]: null } as any, select: false } as any);
+        parentDoc[rel.on] = null;
+        await targetWrapper.delete({ where: Object.keys(extra).length ? { AND: [extra, { [rel.refs]: ref }] } : { [rel.refs]: ref }, select: false } as any);
+        continue;
+      }
+      if (op === 'upsert' && !rel.inverse && rel.kind === 'one') {
+        // Owning to-one: update the row this one points at, or create one
+        // and point at it. It was dropped without a word.
+        const it = spec.data ?? {};
+        const ref = parentDoc[rel.on];
+        const existing = ref != null ? await targetWrapper.findFirst({ where: { [rel.refs]: ref } as any }) : null;
+        if (existing) {
+          await targetWrapper.update({ where: { [rel.refs]: ref } as any, data: it.update ?? {}, select: false } as any);
+        } else {
+          const made: any = await targetWrapper.create({ data: it.create ?? {} });
+          const tId = made?.[rel.refs] ?? made?.id;
+          await this.update({ where: { id: parentDoc._id ?? parentDoc.id } as any, data: { [rel.on]: tId } as any, select: false } as any);
+          parentDoc[rel.on] = tId;
+        }
+        continue;
+      }
       if (op === 'update' && !rel.inverse && rel.kind === 'one') {
         // Owning to-one: the row this parent points at.
         const d = wrapsData(target, spec.data) ? spec.data.data : spec.data;
@@ -2096,7 +2183,9 @@ export class CollectionWrapper<
         const items: any[] = rel.kind === 'many'
           ? (Array.isArray(spec.data) ? spec.data : [spec.data])
           : [wrapsData(target, spec.data) ? { where: spec.data.where, data: spec.data.data } : { data: spec.data }];
-        for (const it of items) await targetWrapper.update({ where: own(it.where), data: it.data, select: false } as any);
+        for (const it of items) {
+          await targetWrapper.update({ where: rel.kind === 'many' ? ownOne(it.where) : own(it.where), data: it.data, select: false } as any);
+        }
         continue;
       }
       if (op === 'updateMany') {
@@ -2119,7 +2208,7 @@ export class CollectionWrapper<
       if (op === 'delete') {
         const targets = rel.kind === 'one' && spec.data === true ? [{}] : (Array.isArray(spec.data) ? spec.data : [spec.data]);
         for (const t of targets) {
-          await targetWrapper.delete({ where: own(t), select: false } as any);
+          await targetWrapper.delete({ where: rel.kind === 'many' ? ownOne(t) : own(t), select: false } as any);
         }
         continue;
       }
@@ -2133,7 +2222,7 @@ export class CollectionWrapper<
         // either array (inverse-many) or single (owning-one).
         const items: any[] = Array.isArray(spec.data) ? spec.data : [spec.data];
         for (const it of items) {
-          if (!it?.where) continue;
+          if (!it?.where) throw new Error(`[forge] connectOrCreate on ${target.collection} needs a where (and a create); it was skipped without one.`);
           let existing: any = await targetWrapper.findFirst({ where: it.where });
           if (!existing) {
             // For inverse-many side, attach FK pointing back at parent.
@@ -2166,10 +2255,35 @@ export class CollectionWrapper<
         }
         continue;
       }
-      // 'set' is a Prisma-only "replace the connected set" — uncommon and we
-      // skip it for now (no current call sites). Easy to add later.
     }
   }
+}
+
+// The nested writes each relation side takes (Prisma's set).
+function nestedOpsFor(rel: RelationDef, forCreate: boolean): string[] {
+  if (rel.kind === 'one' && !rel.inverse) {
+    return forCreate ? ['connect', 'connectOrCreate', 'create'] : ['connect', 'connectOrCreate', 'create', 'disconnect', 'update', 'upsert', 'delete'];
+  }
+  if (forCreate) return ['create', 'createMany', 'connect', 'connectOrCreate'];
+  return rel.kind === 'one'
+    ? ['create', 'connect', 'connectOrCreate', 'disconnect', 'update', 'upsert', 'delete']
+    : ['create', 'createMany', 'connect', 'connectOrCreate', 'disconnect', 'set', 'update', 'updateMany', 'upsert', 'delete', 'deleteMany'];
+}
+
+function definedKeys(where: any): any {
+  if (!where || typeof where !== 'object') return where;
+  return Object.fromEntries(Object.entries(where).filter(([, v]) => v !== undefined));
+}
+
+// A where that names one row: some key with a value. `{ id: undefined }`
+// is no filter at all, and a write meant for one row would hit any.
+function namedRow(target: ModelDef<any>, where: any, what: string): any {
+  const w = definedKeys(where);
+  if (!w || typeof w !== 'object' || Object.keys(w).length === 0) {
+    throw new Error(`[forge] ${what} needs a where that names the row; got ${JSON.stringify(where ?? null)}.`);
+  }
+  void target;
+  return w;
 }
 
 function whereReadsRelation(model: ModelDef<any>, where: any): boolean {

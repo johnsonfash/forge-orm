@@ -884,6 +884,27 @@ deleting the row, `set` replaces the entire set of linked rows with the
 listed ones, `connectOrCreate` is the lookup-or-make pattern in one
 shape.
 
+Each of these does what it says or throws; none is skipped any more
+(2026-12). In a `create`, a relation takes `create`, `createMany`,
+`connect` and `connectOrCreate` only; any other key, a misspelt op, or two
+ops on a to-one relation throws. Specifically:
+
+* `connect` looks the target up by whatever key you give (`{ email }`
+  works, not only `{ id }`) and throws `P2025` when no row matches. On the
+  owning side it used to write the id you passed even when no such row
+  existed (on databases without foreign keys), and ignored a non-id key.
+* `set` unlinks this parent's children that are not listed and links the
+  listed ones. The link column must be optional; on a required one it
+  throws (delete the extra children instead). It used to do nothing.
+* `delete: true` and `upsert` on the owning side of a to-one (the row holds
+  the link) now run: `delete` clears the link and deletes the target (the
+  link must be optional); `upsert` updates the target or creates one and
+  links it. Both were dropped.
+* A nested `update` / `delete` of one child must name it: a where whose
+  keys are all `undefined` (`{ id: undefined }`) throws. It used to match
+  any child of the parent.
+* `connectOrCreate` without a `where` throws (it was skipped).
+
 Inside `update`, `update` / `updateMany` / `upsert` / `delete` /
 `deleteMany` on a relation reach **this parent's** children only: the
 child's foreign key is added to the filter you give. (Before 2.26.0

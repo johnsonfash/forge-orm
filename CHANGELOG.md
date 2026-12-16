@@ -122,6 +122,16 @@ per parent. All now pick the first row per key in `orderBy` order before the
 page is cut. An unknown `distinct` or `orderBy` field throws (it was ignored
 on MongoDB / IndexedDB and returned one row). Tests: `paging-args.spec.ts`.
 
+**Fixed: nested writes that were dropped or hit the wrong row.** `set`
+did nothing; an owning-side `delete` / `upsert` did nothing; `connect` by a
+non-id unique key (`{ email }`) did nothing; `connectOrCreate` without a
+`where` did nothing; an owning `connect` to a missing row wrote a dangling
+link on DuckDB, MongoDB and IndexedDB; a nested `delete` / `update` with
+`{ id: undefined }` hit an arbitrary child of the parent. All now run or
+throw, and an unknown nested op throws. *Breaking:* an owning `connect`
+reads the target first (one more round trip); code relying on any of the
+silent no-ops now throws or writes. Tests: `nested-write-ops.spec.ts`.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and
