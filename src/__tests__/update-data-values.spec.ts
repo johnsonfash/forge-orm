@@ -81,7 +81,7 @@ describe.each(engines)('update data values on %s', (name, open) => {
   });
 
   it('a bigint increment past 2^53 is exact', async () => {
-    if (!live || name === 'sqlite') return; // better-sqlite3 returns numbers unless safeIntegers is on
+    if (!live) return;
     await live.db.item.update({ where: { id: 'a' }, data: { big: 0n } });
     await live.db.item.update({ where: { id: 'a' }, data: { big: { increment: 9007199254740993n } } });
     expect(String((await get()).big)).toBe('9007199254740993');

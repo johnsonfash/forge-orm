@@ -24,30 +24,59 @@ export interface SqliteDriver {
 // reused, and DDL clears the cache, so a statement never outlives the schema
 // it was prepared against.
 const STMT_CACHE_MAX = 256;
+
+// Every statement reads integers as bigints (safeIntegers), and each one that
+// fits a Number is handed back as a Number. Only a value past 2^53 stays a
+// bigint: it used to arrive already rounded, so an f.bigint() column could not
+// hold one and an int past it was silently wrong.
+function narrowRow(row: any): any {
+  if (row == null || typeof row !== 'object') return row;
+  for (const k in row) {
+    const v = row[k];
+    if (typeof v === 'bigint') row[k] = narrow(v);
+  }
+  return row;
+}
+function narrow(v: bigint): number | bigint {
+  return v >= -9007199254740991n && v <= 9007199254740991n ? Number(v) : v;
+}
+
 export function betterSqlite3Driver(db: any): SqliteDriver {
   const cache = new Map<string, any>();
+  const fresh = (sql: string): any => {
+    const st = db.prepare(sql);
+    if (typeof st.safeIntegers === 'function') st.safeIntegers(true);
+    return st;
+  };
   const prepare = (sql: string): any => {
     let st = cache.get(sql);
     if (st !== undefined) {
       if (!st.busy) return st;
-      return db.prepare(sql);
+      return fresh(sql);
     }
-    st = db.prepare(sql);
+    st = fresh(sql);
     if (cache.size >= STMT_CACHE_MAX) cache.delete(cache.keys().next().value as string);
     cache.set(sql, st);
     return st;
   };
   return {
     kind: 'sqlite',
-    all: async (sql, params) => prepare(sql).all(...params),
-    get: async (sql, params) => prepare(sql).get(...params),
+    all: async (sql, params) => {
+      const rows = prepare(sql).all(...params);
+      for (let i = 0; i < rows.length; i++) narrowRow(rows[i]);
+      return rows;
+    },
+    get: async (sql, params) => narrowRow(prepare(sql).get(...params)),
     run: async (sql, params) => {
       const r = prepare(sql).run(...params);
-      return { changes: r.changes, lastInsertRowid: r.lastInsertRowid };
+      const id = r.lastInsertRowid;
+      return { changes: Number(r.changes), lastInsertRowid: typeof id === 'bigint' ? narrow(id) : id };
     },
     exec: async (sql) => { cache.clear(); db.exec(sql); },
     close: async () => { cache.clear(); db.close?.(); },
-    iterate: (sql, params) => db.prepare(sql).iterate(...params),
+    iterate: function* (sql, params) {
+      for (const row of fresh(sql).iterate(...params)) yield narrowRow(row);
+    },
   };
 }
 
