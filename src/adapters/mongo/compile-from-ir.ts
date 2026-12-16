@@ -227,9 +227,11 @@ function compileLeaf(
   switch (leaf.op) {
     case 'eq':
       // `mode: 'insensitive'` on equals was ignored on Mongo.
+      // Always wrapped in $eq: a bare value that is an object such as
+      // { $ne: 'x' } (a parsed request body) would otherwise run as an operator.
       out[dbKey] = leaf.caseInsensitive && typeof leaf.value === 'string'
         ? { $regex: '^' + escapeRegex(leaf.value) + '$', $options: 'i' }
-        : coerce(leaf.value);
+        : { $eq: coerce(leaf.value) };
       return out;
     case 'ne':
       out[dbKey] = leaf.caseInsensitive && typeof leaf.value === 'string'
@@ -258,7 +260,7 @@ function compileLeaf(
       ? { $regex: escapeRegex(leaf.value) + '$', $options: 'i' }
       : { $regex: escapeRegex(leaf.value) + '$' };
       return out;
-    case 'has':       out[dbKey] = coerce(leaf.value); return out;
+    case 'has':       out[dbKey] = { $eq: coerce(leaf.value) }; return out;
     case 'hasSome':   out[dbKey] = { $in: (leaf.value as any[]).map(coerce) }; return out;
     case 'hasEvery':  out[dbKey] = { $all: (leaf.value as any[]).map(coerce) }; return out;
     case 'isEmpty':   out[dbKey] = leaf.value ? { $size: 0 } : { $not: { $size: 0 } }; return out;
@@ -283,7 +285,7 @@ function compileLeaf(
       // used to match only exact case on Mongo while every SQL dialect
       // already ignored case.
       const ci = !!leaf.caseInsensitive && typeof v === 'string';
-      if (op === 'eq') out[dotted] = ci ? { $regex: '^' + escapeRegex(String(v)) + '$', $options: 'i' } : v;
+      if (op === 'eq') out[dotted] = ci ? { $regex: '^' + escapeRegex(String(v)) + '$', $options: 'i' } : { $eq: v };
       else if (op === 'ne')  out[dotted] = ci ? { $not: { $regex: '^' + escapeRegex(String(v)) + '$', $options: 'i' } } : { $ne:  v };
       else if (op === 'lt')  out[dotted] = { $lt:  v };
       else if (op === 'lte') out[dotted] = { $lte: v };
@@ -293,7 +295,7 @@ function compileLeaf(
         ? { $in: (v as string[]).map((x) => new RegExp('^' + escapeRegex(x) + '$', 'i')) }
         : { $in: v as unknown[] };
       else if (op === 'contains') out[dotted] = ci ? { $regex: escapeRegex(String(v)), $options: 'i' } : { $regex: escapeRegex(String(v)) };
-      else if (op === 'has') out[dotted] = v;   // array element equality
+      else if (op === 'has') out[dotted] = { $eq: v };   // array element equality
       return out;
     }
     case 'near': {
@@ -390,7 +392,7 @@ function compileCursor(
   const terms = keys.map((k, i) => {
     const clauses: Record<string, any>[] = keys
       .slice(0, i)
-      .map((prev) => ({ [key(prev)]: val(prev) }));
+      .map((prev) => ({ [key(prev)]: { $eq: val(prev) } }));
     clauses.push({ [key(k)]: { [op(k)]: val(k) } });
     return clauses.length === 1 ? clauses[0] : { $and: clauses };
   });

@@ -155,7 +155,7 @@ describe('mongo compile — col() → $expr', () => {
     const filter = mFilter({ code: 'X', currentUsage: { lt: col('globalLimit') } });
     expect(filter.$and).toEqual(
       expect.arrayContaining([
-        { code: 'X' },
+        { code: { $eq: 'X' } },
         { $expr: { $lt: ['$currentUsage', '$globalLimit'] } },
       ]),
     );

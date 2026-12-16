@@ -23,5 +23,8 @@ export function buildCursor(cursor: any): CursorSpec | undefined {
       fields[key] = v;
     }
   }
+  for (const k of Object.keys(fields)) {
+    if (k.startsWith('$')) throw new Error(`[forge] cursor key '${k}' is not allowed: keys starting with '$' are database operators, not fields.`);
+  }
   return Object.keys(fields).length ? { fields } : undefined;
 }

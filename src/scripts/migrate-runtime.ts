@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ForgeDb } from '../factory';
-import type { SqlFragment } from '../raw-sql';
+import { makeFragment, type SqlFragment } from '../raw-sql';
 import { splitSqlStatements, type SplitDialect } from './sql-split';
 
 // Shared runtime for the migration workflow: a portable `_forge_migrations`
@@ -11,7 +11,7 @@ import { splitSqlStatements, type SplitDialect } from './sql-split';
 export const MIGRATIONS_DIR = path.resolve(process.cwd(), 'migrations');
 
 function frag(sql: string): SqlFragment {
-  return { __forgeSql: true, strings: [sql], values: [] } as unknown as SqlFragment;
+  return makeFragment([sql], []);
 }
 
 export async function rawExec(db: ForgeDb, sql: string): Promise<void> {

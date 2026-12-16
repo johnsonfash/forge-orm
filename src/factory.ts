@@ -7,7 +7,7 @@ import { setActiveSchema, type SchemaShape } from './schema/active';
 import { ModelFields, ModelRelations, TypedModel } from './schema/core';
 import type { ModelDef } from './schema/types';
 import type { Adapter, AdapterKind } from './adapters/types';
-import { forgeSql, type SqlFragment } from './raw-sql';
+import { forgeSql, makeFragment, isSqlFragment, type SqlFragment } from './raw-sql';
 import type { CompiledArtifact } from './compile';
 import {
   explainPrefix,
@@ -409,10 +409,12 @@ function makeRawCaller<R>(run: (frag: SqlFragment) => Promise<R>) {
     // Tagged-template signature: first arg is a TemplateStringsArray, which
     // exposes a `.raw` array of strings. SqlFragments don't.
     if (Array.isArray(first) && (first as any).raw && Array.isArray((first as any).raw)) {
-      const frag: SqlFragment = { __forgeSql: true, strings: first as readonly string[], values } as const;
-      return run(frag);
+      return run(makeFragment(first as readonly string[], values));
     }
-    return run(first as SqlFragment);
+    if (!isSqlFragment(first)) {
+      return Promise.reject(new TypeError('[forge] raw query expects a tagged template or a fragment built with forge.sql / forge.raw / forge.join'));
+    }
+    return run(first);
   };
 }
 

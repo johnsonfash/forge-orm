@@ -21,14 +21,21 @@ export interface SqlFragment {
   readonly values: readonly unknown[];
 }
 
+// Fragments are recognised by a symbol-keyed brand, never by a plain
+// property: JSON.parse can produce `{ "__forgeSql": true, ... }` from a
+// request body, but it cannot produce a symbol key. Symbol.for keeps the
+// brand valid across duplicate copies of this module (ESM + CJS).
 const FRAG = Symbol.for('forge.sql.fragment');
 
-function makeFragment(strings: readonly string[], values: readonly unknown[]): SqlFragment {
-  return { __forgeSql: true, strings, values } as const;
+/** Build a trusted SqlFragment. Internal: callers outside forge use forge.sql / forge.raw. */
+export function makeFragment(strings: readonly string[], values: readonly unknown[]): SqlFragment {
+  const frag = { __forgeSql: true, strings, values } as SqlFragment;
+  Object.defineProperty(frag, FRAG, { value: true });
+  return frag;
 }
 
 export function isSqlFragment(v: unknown): v is SqlFragment {
-  return !!v && typeof v === 'object' && (v as any).__forgeSql === true;
+  return !!v && typeof v === 'object' && (v as any)[FRAG] === true;
 }
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -65,7 +72,6 @@ export const forgeSql = {
   empty: makeFragment([''], []),
 };
 
-void FRAG;
 
 // ─── Compilation ────────────────────────────────────────────────────────────
 //

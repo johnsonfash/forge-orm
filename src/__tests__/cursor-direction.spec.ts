@@ -109,7 +109,7 @@ describe('Mongo keyset cursor', () => {
     expect(fil.$or).toBeDefined();
     expect(fil.$or).toHaveLength(2);
     expect(fil.$or[0]).toEqual({ score: { $gt: 5 } });
-    expect(fil.$or[1].$and[0]).toEqual({ score: 5 });
+    expect(fil.$or[1].$and[0]).toEqual({ score: { $eq: 5 } });
     // `id` is the public name of Mongo's `_id`, so the compiled filter uses _id.
     expect(fil.$or[1].$and[1]).toEqual({ _id: { $gt: 'abc' } });
   });

@@ -11,16 +11,23 @@
 // markers still serialise correctly, so call sites stay portable across
 // adapters.
 
-export const ForgeDbNull   = Object.freeze({ __forge: 'DbNull'   as const });
-export const ForgeJsonNull = Object.freeze({ __forge: 'JsonNull' as const });
-export const ForgeAnyNull  = Object.freeze({ __forge: 'AnyNull'  as const });
+// Branded by a symbol key so a parsed request body like {"__forge":"DbNull"}
+// is never mistaken for a marker.
+const MARK = Symbol.for('forge.null.marker');
+function marker<K extends string>(kind: K): { readonly __forge: K } {
+  const m = { __forge: kind };
+  Object.defineProperty(m, MARK, { value: true });
+  return Object.freeze(m);
+}
+
+export const ForgeDbNull   = marker('DbNull');
+export const ForgeJsonNull = marker('JsonNull');
+export const ForgeAnyNull  = marker('AnyNull');
 
 export type ForgeDbNull   = typeof ForgeDbNull;
 export type ForgeJsonNull = typeof ForgeJsonNull;
 export type ForgeAnyNull  = typeof ForgeAnyNull;
 
 export function isForgeNullMarker(v: unknown): v is ForgeDbNull | ForgeJsonNull | ForgeAnyNull {
-  return !!v && typeof v === 'object'
-    && '__forge' in (v as any)
-    && ['DbNull', 'JsonNull', 'AnyNull'].includes((v as any).__forge);
+  return !!v && typeof v === 'object' && (v as any)[MARK] === true;
 }

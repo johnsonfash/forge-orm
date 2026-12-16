@@ -6,6 +6,29 @@ SQL Server — one code path, no codegen, no external query engine.
 
 ## Unreleased
 
+### Hostile audit fixes (2026-12-16)
+
+**Fixed (security): a request body could inject SQL through `$queryRaw`.**
+A raw-SQL fragment was recognised by a plain `__forgeSql: true` property, so
+`db.$queryRaw\`… WHERE id = ${req.body.id}\`` with `{"__forgeSql":true,
+"strings":["'x' OR 1=1"]}` inlined attacker text as SQL (on Postgres and
+DuckDB a stacked `DELETE` ran). Fragments now carry a symbol-keyed brand that
+JSON cannot produce; a look-alike is bound as a parameter. The null markers
+(`ForgeDbNull` …) are branded the same way. *Breaking for code that built
+fragments by hand* (`{ __forgeSql: true, strings, values }`): use
+`forgeSql.sql` / `forgeSql.raw`; `$queryRaw(obj)` with such an object now
+rejects. Tests: `injection.spec.ts`.
+
+**Fixed (security): MongoDB operator injection through `where`.** An
+equality value was emitted bare, so `where: { email: { equals: req.body.email } }`
+with `{ "$ne": "" }` ran as an operator and matched every row; a loose
+top-level key such as `$where`, `$or` or `$expr` was passed through verbatim.
+Equality (`equals`, shorthand, `has`, json path, composite cursor) is always
+emitted as `{ $eq: value }` now, and a `where` or `cursor` key starting with
+`$` throws on every database. *Breaking for code that passed raw Mongo
+operators as `where` keys* — use `AND`/`OR`/`NOT`, the field operators, or
+`col()`. Tests: `injection.spec.ts`.
+
 From a second review by a consuming app (Elevation), which audited its 99 raw
 SQL calls against forge. The bugs below were found by reading forge's code;
 each now has a test that failed before the fix.

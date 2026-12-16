@@ -154,6 +154,13 @@ The composition contract is: anything inside `${…}` that is a
 `SqlFragment` gets inlined as SQL with its parameters renumbered into
 the outer fragment; anything else gets bound as a parameter.
 
+A `SqlFragment` is only what `forgeSql.sql`, `forgeSql.raw`,
+`forgeSql.join` and `forgeSql.empty` return. They carry a symbol-keyed
+brand, so an object that merely *looks* like one — a parsed request
+body such as `{"__forgeSql": true, "strings": ["1 OR 1=1"]}` — is bound
+as a parameter, never inlined. Passing a hand-built object as the whole
+query (`db.$queryRaw({ strings, values })`) is rejected.
+
 That's the entire trick. From `src/raw-sql.ts`:
 
 ```

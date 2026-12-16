@@ -235,13 +235,13 @@ describe('Mongo gets the same scoping', () => {
 
   test('a nested include filters on the target’s column', () => {
     const fil = mongoFilter(userNode({ include: { posts: true } }), 'posts', Post);
-    expect(fil).toEqual({ deleted_at: null });
+    expect(fil).toEqual({ deleted_at: { $eq: null } });
   });
 
   test('_withDeleted opts out without leaving a stray key', () => {
     const node = userNode({ include: { posts: { where: { _withDeleted: true, title: 'x' } } } });
     const fil = mongoFilter(node, 'posts', Post);
-    expect(fil).toEqual({ title: 'x' });
+    expect(fil).toEqual({ title: { $eq: 'x' } });
   });
 
   test('a nested include one level down uses that model’s column', () => {
@@ -251,6 +251,6 @@ describe('Mongo gets the same scoping', () => {
       ...posts.hydration.find((h: any) => h.name === 'comments').nested,
       kind: 'select', model: 'comment', cardinality: 'many',
     };
-    expect((compileMongoSelect(sub, Comment) as any).args.filter).toEqual({ removed_at: null });
+    expect((compileMongoSelect(sub, Comment) as any).args.filter).toEqual({ removed_at: { $eq: null } });
   });
 });

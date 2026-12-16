@@ -164,6 +164,15 @@ export function buildWhereTree(
 
   for (const key of Object.keys(where)) {
     const value = where[key];
+    if (key.startsWith('$')) {
+      // A loose key reached Mongo verbatim, so { $where: … } or { $or: … }
+      // from a parsed request body ran as a raw operator.
+      throw new Error(
+        `[forge] where key '${key}' on '${model.collection}' is not allowed: ` +
+        `keys starting with '$' are database operators, not fields. Use AND / OR / NOT ` +
+        `and the field operators (equals, in, lt, …), or col() to compare two fields.`,
+      );
+    }
     if (value === undefined) continue;
 
     if (key === 'AND') {

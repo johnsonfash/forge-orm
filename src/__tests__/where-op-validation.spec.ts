@@ -143,7 +143,7 @@ describe('cross-dialect compilation of the 2.7 where shapes', () => {
     const lite = sqlSelect(node, user, SqliteDialect as any) as any;
     expect(lite.sql).toContain('json_extract("users"."address",');
     expect(lite.params).toContain('$.city');
-    expect((mongoSelect(node, user) as any).args.filter).toEqual({ 'address.city': 'sf' });
+    expect((mongoSelect(node, user) as any).args.filter).toEqual({ 'address.city': { $eq: 'sf' } });
   });
 
   it('dotted json path with a comparison emits typed access', () => {

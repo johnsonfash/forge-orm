@@ -52,6 +52,7 @@ function matches(doc: Doc, filter: Doc): boolean {
     if (cond && typeof cond === 'object' && !Array.isArray(cond) && !(cond instanceof Date)) {
       return Object.entries(cond).every(([op, arg]) => {
         switch (op) {
+          case '$eq': return cmp(v ?? null, arg) === 0;
           case '$in': return (arg as any[]).some((a) => cmp(a, v ?? null) === 0);
           case '$nin': return !(arg as any[]).some((a) => cmp(a, v ?? null) === 0);
           case '$ne': return cmp(v ?? null, arg) !== 0;

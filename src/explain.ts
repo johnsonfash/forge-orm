@@ -21,7 +21,7 @@
 // rather than leaving you to discover the distinction.
 
 import type { CompiledArtifact, MongoArtifact, SQLArtifact, SQLDialect } from './compile';
-import type { SqlFragment } from './raw-sql';
+import { makeFragment, type SqlFragment } from './raw-sql';
 
 export interface ExplainedQuery {
   /** Schema name, as written — `User`. */
@@ -183,7 +183,7 @@ export function fragmentFromSql(
   const values = holes.map((h) => params[h]);
   const strings = chunks.slice();
   strings[0] = prefix + strings[0];
-  return { __forgeSql: true, strings, values } as SqlFragment;
+  return makeFragment(strings, values);
 }
 
 /** Render a value as a SQL literal. For reading only — see `readable`. */
