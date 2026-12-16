@@ -1040,10 +1040,11 @@ function buildProjectionCols(
   return Object.keys(model.fields).map((f) => `${table}.${d.quoteIdent(f)}`).join(', ');
 }
 
-function compileOrder(d: Dialect, table: string, orderBy: OrderByEntry[] | undefined, model?: ModelDef<any>): string {
+function compileOrder(d: Dialect, table: string, orderBy: OrderByEntry[] | undefined, model?: ModelDef<any>, nearOrderExpr?: string): string {
   if (!orderBy?.length) return '';
   const parts = orderBy.map((e) => {
     if (e.nearTo) {
+      if (nearOrderExpr) return d.orderClause(nearOrderExpr, e.direction);
       const fld = model?.fields?.[e.field];
       // A fallback geoPoint has no distance column in the SELECT — sorting
       // happens in app, after the haversine pass. Referencing the alias
@@ -1142,6 +1143,7 @@ export function compileSelect(
   // from vectorDistanceExpr. Render BEFORE WHERE so placeholders end up in
   // natural-read order ($1, $2 first; $3+ = WHERE params).
   const nearToEntry = node.orderBy?.find((e) => e.nearTo);
+  let nearOrderGeo: { col: string; field: FieldDef; point: { lng: number; lat: number } } | undefined;
   if (nearToEntry?.nearTo) {
     const fld = m.fields[nearToEntry.field];
     if (!fld) {
@@ -1171,6 +1173,11 @@ export function compileSelect(
       // Quoted: unquoted, Postgres folds it to `_distancemeters` and the
       // ORDER BY "_distanceMeters" below names a column that does not exist.
       cols = `${cols}, ${distExpr} AS ${dialect.quoteIdent('_distanceMeters')}`;
+      nearOrderGeo = {
+        col: `${table}.${dialect.quoteIdent(nearToEntry.field)}`,
+        field: fld,
+        point: nearToEntry.nearTo as { lng: number; lat: number },
+      };
     } else if (fld.kind === 'geoPoint') {
       // fallback: true — the column is JSON, not a geography, so there is no
       // ST_Distance to call. `where.near` already knew this and emitted a
@@ -1188,7 +1195,11 @@ export function compileSelect(
   if (w) whereParts.push(w);
   const c = compileCursor(dialect, table, params, node.cursor, node.orderBy);
   if (c) whereParts.push(c);
-  const orderClause = compileOrder(dialect, table, node.orderBy, m);
+  // After WHERE and the cursor, so its parameter numbers follow theirs.
+  const nearOrderExpr = nearOrderGeo && dialect.geoKnnOrderExpr
+    ? dialect.geoKnnOrderExpr(nearOrderGeo.col, nearOrderGeo.field, nearOrderGeo.point, params) ?? undefined
+    : undefined;
+  const orderClause = compileOrder(dialect, table, node.orderBy, m, nearOrderExpr);
   if (windowDistinct) {
     // The first row per distinct key, in the orderBy order, chosen before
     // the page is cut. SQLite and MySQL used to run plain DISTINCT over all
@@ -1304,6 +1315,7 @@ export function compileInsert(
   const valueRows = node.rows.map((row) => {
     const vals = cols.map((c) => {
       const fld = m.fields[c];
+      if (row[c] === undefined) return dialect.omittedInsertValue ? dialect.omittedInsertValue(fld) : 'DEFAULT';
       // valueExpr is the dialect's per-field value emitter (handles geoPoint
       // wrapping etc.); fall back to a plain placeholder for older dialects.
       if (fld && dialect.valueExpr) return dialect.valueExpr(fld, params, row[c] ?? null);
@@ -1315,7 +1327,6 @@ export function compileInsert(
   const onConflict = node.skipDuplicates ? ' ON CONFLICT DO NOTHING' : '';
   // Postgres and SQLite report the count without RETURNING; DuckDB and SQL
   // Server read it from the returned rows, so they keep the clause.
-      if (row[c] === undefined) return dialect.omittedInsertValue ? dialect.omittedInsertValue(fld) : 'DEFAULT';
   const countOnly = node.countOnly && (dialect.name === 'postgres' || dialect.name === 'sqlite'
     || (dialect.name === 'duckdb' && node.driverReportsCount === true));
   const returning = countOnly ? '' : node.returning?.exclusive && node.returning.fields.length

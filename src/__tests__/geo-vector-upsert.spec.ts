@@ -75,7 +75,8 @@ describe('orderBy nearTo on a NATIVE geoPoint still uses PostGIS', () => {
   });
 
   it('and orders by it', () => {
-    expect(sql()).toMatch(/ORDER BY "_distanceMeters"/);
+    // With the index-served <-> (the selected _distanceMeters stays exact).
+    expect(sql()).toMatch(/ORDER BY "places"\."loc" <-> ST_GeogFromText\(\$2\)/);
   });
 });
 

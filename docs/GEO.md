@@ -242,35 +242,55 @@ Practical rules:
 
 ### KNN with `<->`
 
-PostGIS's killer index feature is the `<->` operator: index-supported
-KNN with a B-tree-style ORDER BY. Forge's `nearTo` emits
-`ST_Distance(...)`, which **doesn't use the GiST index for sorting**
-because the index can't sort on an arbitrary function output. Reach
-for `<->` via `$queryRaw` when you need top-K by distance on a big
-table:
+PostGIS's killer index feature is the `<->` operator: a GiST index
+answers `ORDER BY location <-> point` nearest-first and stops after
+`LIMIT` rows. Since 3.0.1 forge's `nearTo` on Postgres sorts with it:
 
 ```ts
-type Row = { id: string; name: string; meters: number };
-
-const point = `SRID=4326;POINT(${lng} ${lat})`;
-const rows = await db.$queryRaw<Row[]>`
-  SELECT id, name,
-         ST_Distance(location, ${point}::geography) AS meters
-  FROM places
-  WHERE org_id = ${orgId}
-  ORDER BY location <-> ${point}::geography
-  LIMIT 50
-`;
+await db.place.findMany({
+  where:   { location: { near: { lng, lat, withinMeters: 3000 } } },
+  orderBy: { location: { nearTo: { lng, lat } } },
+  take: 1,
+});
 ```
 
-Two notes:
+```sql
+SELECT …, ST_Distance("places"."location", ST_GeogFromText($1)) AS "_distanceMeters"
+FROM "places"
+WHERE ST_DWithin("places"."location", ST_GeogFromText($2), $3)
+ORDER BY "places"."location" <-> ST_GeogFromText($4) ASC
+LIMIT 1
+```
 
-- The `<->` operator for `geography` uses the **bounding box centroid**,
-  not the true ellipsoidal distance. Top-K is approximate at the edges
-  — fine for "find me nearby" UI, wrong for billing. Refine with
-  `ST_Distance` after the LIMIT if exact ordering matters.
-- The `<<->>` operator gives "centroid distance" between geometries,
-  not points. Useful for "nearest polygon" queries.
+`EXPLAIN` shows `Index Scan using … Order By: (location <-> …)` and no
+`Sort` node. Before 3.0.1 the ORDER BY was the selected `ST_Distance`,
+which no index can serve: Postgres measured every row the `where`
+matched and sorted them all. Measured on 61,930 points (local PostGIS
+3.6, take 1, mean of 30):
+
+| query | before (ST_Distance sort) | after (`<->`) | raw `<->` |
+|---|---|---|---|
+| within 3 km | 1.4 ms | 0.8 ms | 0.7 ms |
+| within 25 km | 39 ms | 3.1 ms | 2.2 ms |
+| no radius, take 20 | 49 ms | 0.3 ms | 0.2 ms |
+
+What sorts and what is returned:
+
+- **`_distanceMeters` is still the exact `ST_Distance`** (spheroid on
+  a 4326 `geography` column), computed only for the rows returned.
+- On a 4326 `geography` column `<->` is the **great-circle (sphere)
+  distance**. It orders the same as the spheroid distance except for
+  near-ties: two rows whose distances differ by less than about 0.5% can
+  come back in sphere order, so `_distanceMeters` may not be strictly
+  increasing across them. This is what a hand-written `<->` query does
+  too.
+- On a projected SRID (3857, UTM, national grids) the column is
+  `geometry` and `<->` is the planar distance itself: exact.
+- A lon/lat SRID other than 4326 is stored as `geometry` and cast to
+  `geography` for metres; no index serves a cast, so forge keeps sorting
+  on the exact `_distanceMeters` there.
+- Index the column (`indexes: [{ keys: { location: 1 }, method: 'spatial' }]`
+  creates a GiST index) or `<->` has nothing to walk.
 
 ### GiST vs SP-GiST
 

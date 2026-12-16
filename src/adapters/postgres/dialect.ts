@@ -419,6 +419,21 @@ export const PostgresDialect: Dialect = {
     return `ST_Distance(${a}, ${b})`;
   },
 
+  // `<->` is the operator a GiST index answers nearest-first, stopping after
+  // LIMIT rows; ORDER BY ST_Distance(...) computed the distance of every
+  // matching row and sorted them all (61,930 rows: 49 ms vs 0.4 ms). On a
+  // geography column `<->` is the great-circle distance, which orders like
+  // the spheroid ST_Distance up to ~0.5% (only near-ties can swap); on a
+  // projected geometry it is the planar distance itself. A non-4326
+  // lon/lat column is cast to geography for metres, and no index serves a
+  // cast, so that case keeps sorting on the exact distance.
+  geoKnnOrderExpr(quotedCol, field, point, params) {
+    const srid = field.geo?.srid ?? 4326;
+    if (srid !== 4326 && isGeographicSrid(srid)) return null;
+    const ewkt = `SRID=${srid};POINT(${point.lng} ${point.lat})`;
+    return `${quotedCol} <-> ${pgGeoLiteral(field, this.placeholder(params, ewkt))}`;
+  },
+
   vectorDistanceClause(quotedCol, field, query, params) {
     const metric = field.vector?.metric ?? 'cosine';
     const op = metric === 'cosine' ? '<=>' : metric === 'l2' ? '<->' : '<#>';

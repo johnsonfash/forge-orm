@@ -79,13 +79,13 @@ describe("Phase 2 — where { near } per dialect", () => {
 });
 
 describe("Phase 2 — orderBy { nearTo } with _distanceMeters synthetic field", () => {
-  it('Postgres adds ST_Distance AS _distanceMeters + ORDER BY _distanceMeters', () => {
+  it('Postgres selects ST_Distance AS _distanceMeters and orders by the index-served <->', () => {
     const art = buildPostgresCompileApi(geoModel()).findMany({
       orderBy: { location: { nearTo: POINT } },
     });
     expect(art.sql).toMatch(/ST_Distance\(/);
     expect(art.sql).toMatch(/AS ["`\[]?_distanceMeters["`\]]?/);
-    expect(art.sql).toMatch(/ORDER BY "_distanceMeters" ASC/);
+    expect(art.sql).toMatch(/ORDER BY "places"\."location" <-> ST_GeogFromText\(\$2\) ASC/);
     // Quoted in both places: unquoted, Postgres folds the alias to
     // _distancemeters and the ORDER BY names a column that does not exist.
     expect(art.sql).toMatch(/AS "_distanceMeters"/);
@@ -131,7 +131,7 @@ describe("Phase 2 — orderBy { nearTo } with _distanceMeters synthetic field", 
     // The synthetic column lands AT $1/$2 (rendered before WHERE for natural
     // param ordering); WHERE clause params follow.
     expect(art.sql).toMatch(/SELECT.*ST_Distance.*AS "_distanceMeters".*FROM.*WHERE.*ST_DWithin/s);
-    expect(art.sql).toMatch(/ORDER BY "_distanceMeters" ASC/);
+    expect(art.sql).toMatch(/ORDER BY "places"\."location" <-> ST_GeogFromText\(\$4\) ASC/);
     expect(art.sql).toMatch(/LIMIT 20/);
   });
 
@@ -139,7 +139,7 @@ describe("Phase 2 — orderBy { nearTo } with _distanceMeters synthetic field", 
     const art = buildPostgresCompileApi(geoModel()).findMany({
       orderBy: { location: { nearTo: POINT, direction: 'desc' } as any },
     });
-    expect(art.sql).toMatch(/ORDER BY "_distanceMeters" DESC/);
+    expect(art.sql).toMatch(/ORDER BY "places"\."location" <-> ST_GeogFromText\(\$2\) DESC/);
   });
 });
 

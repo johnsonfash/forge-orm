@@ -1605,7 +1605,7 @@ const nearby = await db.place.findMany({
 | | Column | Spatial index | `near` filter | `nearTo` orderBy |
 |---|---|---|---|---|
 | Mongo | GeoJSON in JSON | `2dsphere` | `$near + $maxDistance` | (sorted by `$near` implicitly) |
-| Postgres | `geography(Point, 4326)` | `USING GIST` | `ST_DWithin(...)` | `ST_Distance(...)` AS `_distanceMeters` |
+| Postgres | `geography(Point, 4326)` | `USING GIST` | `ST_DWithin(...)` | `ORDER BY col <-> point` (index KNN); `ST_Distance(...)` AS `_distanceMeters` |
 | MySQL 8 | `POINT NOT NULL SRID 4326` | `SPATIAL INDEX` | `ST_Distance_Sphere(...) < N` | `ST_Distance_Sphere(...)` |
 | SQLite | `BLOB` (SpatiaLite) | virtual `idx_<tbl>_<col>` table | `Distance(..., 1) < N` | `Distance(..., 1)` |
 | DuckDB | `GEOMETRY` (spatial ext) | `USING RTREE` | `ST_Distance_Sphere(...) < N` | `ST_Distance_Sphere(...)` |

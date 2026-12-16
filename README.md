@@ -234,7 +234,8 @@ and a bundler step:
   objects. [TYPES](https://github.com/johnsonfash/forge-orm/blob/main/docs/TYPES.md)
 * **Atomic and list ops** on every database: `increment`, `min` / `max`,
   `push` (with `each` / `slice`), `addToSet`, `pull`, `updateWhere`, `unset`.
-* **Geo** (`f.geoPoint()`, `near`, `withinPolygon`), **vectors**
+* **Geo** (`f.geoPoint()`, `near`, `withinPolygon`, `nearTo` sorted by the
+  spatial index on Postgres), **vectors**
   (`f.vector(1536)`, `near`), **JSON paths** (`{ meta: { path: 'a.b', gte: 1 } }`)
   and **full-text search** (`.searchable()` + `search`), each compiled to the
   database's own feature.
