@@ -2,6 +2,7 @@ import type { FieldDef } from '../../schema/types';
 import type { Dialect } from '../postgres/dialect';
 import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
 import { jsonPathSpec } from '../json-path-spec';
+import { sqliteDefaultSql } from './default-sql';
 
 // SQLite dialect. Mostly Postgres-compatible (double-quoted idents, ON CONFLICT
 // upsert, NULLS FIRST/LAST since 3.30), but:
@@ -11,6 +12,10 @@ import { jsonPathSpec } from '../json-path-spec';
 
 export const SqliteDialect: Dialect = {
   name: 'sqlite',
+
+  omittedInsertValue(field) {
+    return (field && sqliteDefaultSql(field)) ?? 'NULL';
+  },
 
   quoteIdent(name) {
     if (/["\0]/.test(name)) {

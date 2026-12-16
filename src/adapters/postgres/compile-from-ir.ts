@@ -1315,6 +1315,7 @@ export function compileInsert(
   const onConflict = node.skipDuplicates ? ' ON CONFLICT DO NOTHING' : '';
   // Postgres and SQLite report the count without RETURNING; DuckDB and SQL
   // Server read it from the returned rows, so they keep the clause.
+      if (row[c] === undefined) return dialect.omittedInsertValue ? dialect.omittedInsertValue(fld) : 'DEFAULT';
   const countOnly = node.countOnly && (dialect.name === 'postgres' || dialect.name === 'sqlite'
     || (dialect.name === 'duckdb' && node.driverReportsCount === true));
   const returning = countOnly ? '' : node.returning?.exclusive && node.returning.fields.length

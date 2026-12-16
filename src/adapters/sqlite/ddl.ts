@@ -2,6 +2,7 @@ import type { FieldDef, IndexDef, ModelDef, RelationDef } from '../../schema/typ
 import { mongoToSqlWhere } from '../shared/mongo-to-sql-where';
 import type { SchemaMap } from '../../schema';
 import { SqliteDialect } from './dialect';
+import { sqliteDefaultSql } from './default-sql';
 import type { DDLStatement } from '../postgres/ddl';
 
 // SQLite DDL — same shape as Postgres, adjusted for SQLite quirks:
@@ -207,22 +208,8 @@ export function renderColumn(name: string, field: FieldDef): string {
 }
 
 function renderDefault(field: FieldDef): string {
-  if (!field.default) {
-    if (field.kind === 'embedMany' && !field.optional) return ` DEFAULT '[]'`;
-    return '';
-  }
-  switch (field.default.kind) {
-    case 'now':     return ' DEFAULT CURRENT_TIMESTAMP';
-    case 'autoId':  return ''; // user-supplied
-    case 'literal': {
-      const v = field.default.value;
-      if (v === null) return ' DEFAULT NULL';
-      if (typeof v === 'boolean') return ` DEFAULT ${v ? 1 : 0}`;
-      if (typeof v === 'number')  return ` DEFAULT ${v}`;
-      if (typeof v === 'string')  return ` DEFAULT ${escapeSqlString(v)}`;
-      return ` DEFAULT ${escapeSqlString(JSON.stringify(v))}`;
-    }
-  }
+  const sql = sqliteDefaultSql(field);
+  return sql === null ? '' : ` DEFAULT ${sql}`;
 }
 
 function escapeSqlString(v: string): string {

@@ -97,9 +97,16 @@ What forge sends to the driver, for each verb, for each adapter.
 
 The IR carries one `InsertNode` with a `rows: Row[]` field; every adapter
 walks `node.rows` once and emits a single statement. The column list is
-the union of keys across all rows in schema-declared order — rows
-omitting a column get `NULL` (or the field's default, applied client-side
-before the IR is built).
+the union of keys across all rows in schema-declared order. A row that
+leaves out a column another row names gets that column's default,
+exactly as if it had been inserted alone: Postgres, MySQL, DuckDB and SQL
+Server write the `DEFAULT` keyword in its place; SQLite, which has no
+`DEFAULT` inside `VALUES`, writes the field's declared default (the same
+expression its `CREATE TABLE` uses, `NULL` when there is none); MongoDB
+and IndexedDB fill the default into each document. An explicit `null`
+stays `NULL`. (Before 3.0.1 the SQL databases wrote `NULL`, so a
+`NOT NULL` column with a default, such as `f.json().default([])`, failed
+the whole batch.)
 
 Source: `src/adapters/postgres/compile-from-ir.ts` (the canonical
 emitter, reused by SQLite / DuckDB / MSSQL / MySQL with dialect

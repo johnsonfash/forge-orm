@@ -129,6 +129,25 @@ export interface Dialect {
    */
   valueExpr?(field: FieldDef, params: unknown[], value: unknown): string;
   /**
+   * What a multi-row INSERT writes for a column one row leaves out while
+   * another row names it. Unset: the `DEFAULT` keyword, so the column's own
+   * default applies exactly as if the row had been inserted alone. SQLite has
+   * no `DEFAULT` inside VALUES, so it writes the column's declared default.
+   */
+  omittedInsertValue?(field: FieldDef | undefined): string;
+  /**
+   * An ORDER BY expression for `orderBy: { col: { nearTo } }` that a spatial
+   * index can serve (PostGIS `<->`), or null to sort on the selected
+   * `_distanceMeters`. Only where the operator's distance sorts like the
+   * exact one; the returned `_distanceMeters` is always the exact distance.
+   */
+  geoKnnOrderExpr?(
+    quotedCol: string,
+    field: FieldDef,
+    point: { lng: number; lat: number },
+    params: unknown[],
+  ): string | null;
+  /**
    * Compile a "near + within radius" filter against a geoPoint column.
    * Returns a SQL boolean expression that's TRUE when the row is within
    * `withinMeters` of the search point. Each dialect implements via its

@@ -326,15 +326,13 @@ function knownInsertedRows(model: ModelDef<any>, node: InsertNode, result: any):
   if (node.skipDuplicates || result.affectedRows !== node.rows.length) return null;
   const plan = insertPlan(model);
   if (!plan) return null;
-  // A column some rows name and this one does not is sent as NULL (the
-  // INSERT's column list is the union), not left to its default.
-  const named = new Set<string>();
-  for (const r of node.rows) for (const k of Object.keys(r)) named.add(k);
+  // A column this row leaves out is written as DEFAULT, even when another
+  // row names it: it reads back as its default, not as NULL.
   const out: any[] = [];
   for (const row of node.rows) {
     const doc: any = {};
     for (const c of plan) {
-      const v = named.has(c.name) ? (row[c.name] ?? null) : undefined;
+      const v = row[c.name];
       if (v !== undefined && v !== null) {
         if (!roundTrips(c.kind, v)) return null;
         doc[c.name] = v;

@@ -156,8 +156,9 @@ describe('PG compile — INSERT', () => {
     const a = compileInsert(buildInsert('user', User, { rows: [
       { email: 'a@b.co' }, { email: 'c@d.co', age: 30 },
     ] }), User);
-    expect(a.sql).toMatch(/INSERT INTO "users" \("email", "age"\) VALUES \(\$1, \$2\), \(\$3, \$4\)/);
-    expect(a.params).toEqual(['a@b.co', null, 'c@d.co', 30]);
+    // The row without `age` gets its default, as a single insert would.
+    expect(a.sql).toMatch(/INSERT INTO "users" \("email", "age"\) VALUES \(\$1, DEFAULT\), \(\$2, \$3\)/);
+    expect(a.params).toEqual(['a@b.co', 'c@d.co', 30]);
   });
 
   it('skipDuplicates → ON CONFLICT DO NOTHING', () => {
