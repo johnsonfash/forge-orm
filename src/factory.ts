@@ -174,8 +174,9 @@ export type ForgeDb<S extends SchemaShape = SchemaMap> = Collections<S> & {
   //   await db.$migrate();                 // ensure declared indexes exist
   //   await db.$migrate({ dryRun: true }); // report only, write nothing
   //
-  // `alter` is SQL-only; `dryRun` and `prune` are Mongo-only. Each is
-  // ignored by the adapters it does not apply to.
+  // `alter` is SQL-only; `dryRun` and `prune` are Mongo-only. `dryRun`
+  // throws elsewhere (it used to be ignored, and applied the changes); use
+  // `$diff()` there. The others are ignored where they do not apply.
   $migrate(opts?: {
     logger?: (line: string) => void;
     alter?: boolean;
@@ -851,6 +852,15 @@ function makeDb(
           detail: `index '${e.name}' in DB but not in schema`,
         })),
       };
+    }
+    // `dryRun` is MongoDB-only. Elsewhere it used to be ignored, so
+    // `$migrate({ dryRun: true })` — "show me, change nothing" — created and
+    // altered tables. It throws; `$diff()` is the read-only report there.
+    if (opts?.dryRun) {
+      throw new Error(
+        `[forge] $migrate({ dryRun: true }) is MongoDB-only; on ${adapter.kind} it would have applied the changes. ` +
+        `Use db.$diff() to see what $migrate() would do.`,
+      );
     }
     if (adapter.kind === 'sqlite') {
       const { runMigrate } = await import('./wasm/migrate');

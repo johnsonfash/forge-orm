@@ -2122,6 +2122,9 @@ await db.$migrate({ dryRun: true });   // report the plan, write nothing
 await db.$migrate({ prune: true });    // also DROP undeclared indexes
 ```
 
+On a SQL database `dryRun: true` throws (before 2026-12 it was ignored and
+the changes were applied); `db.$diff()` is the read-only report there.
+
 `prune` is off by default and should usually stay off. Mongo index names are
 not namespaced, so an index a person added by hand is indistinguishable from
 one an older schema version created — prune takes both. Without it, undeclared
