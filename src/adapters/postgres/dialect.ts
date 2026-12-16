@@ -3,7 +3,7 @@
 // swapping just this.
 
 import type { FieldDef } from '../../schema/types';
-import { toGeoWKT } from '../shared/wkt';
+import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
 
 export interface Dialect {
   readonly name: 'postgres' | 'mysql' | 'sqlite' | 'duckdb' | 'mssql';
@@ -366,8 +366,7 @@ export const PostgresDialect: Dialect = {
       const wkt = field.geo?.dims === 3 && typeof v.alt === 'number'
         ? `SRID=${srid};POINT Z(${v.lng} ${v.lat} ${v.alt})`
         : `SRID=${srid};POINT(${v.lng} ${v.lat})`;
-      const ph = this.placeholder(params, wkt);
-      return `ST_GeogFromText(${ph})`;
+      return pgGeoLiteral(field, this.placeholder(params, wkt));
     }
     if (field.kind === 'vector' && Array.isArray(value)) {
       // pgvector accepts the bracketed text form `[0.1, 0.2, …]`.
@@ -380,17 +379,17 @@ export const PostgresDialect: Dialect = {
   geoNearClause(quotedCol, field, point, params) {
     const srid = field.geo?.srid ?? 4326;
     const ewkt = `SRID=${srid};POINT(${point.lng} ${point.lat})`;
-    const pp = this.placeholder(params, ewkt);
+    const [a, b] = pgGeoPair(field, quotedCol, this.placeholder(params, ewkt));
     if (point.withinMeters === undefined) return 'TRUE';
     const wm = this.placeholder(params, point.withinMeters);
-    return `ST_DWithin(${quotedCol}, ST_GeogFromText(${pp}), ${wm})`;
+    return `ST_DWithin(${a}, ${b}, ${wm})`;
   },
 
   geoDistanceExpr(quotedCol, field, point, params) {
     const srid = field.geo?.srid ?? 4326;
     const ewkt = `SRID=${srid};POINT(${point.lng} ${point.lat})`;
-    const pp = this.placeholder(params, ewkt);
-    return `ST_Distance(${quotedCol}, ST_GeogFromText(${pp}))`;
+    const [a, b] = pgGeoPair(field, quotedCol, this.placeholder(params, ewkt));
+    return `ST_Distance(${a}, ${b})`;
   },
 
   vectorDistanceClause(quotedCol, field, query, params) {
@@ -414,7 +413,27 @@ export const PostgresDialect: Dialect = {
     const wkt = toGeoWKT(multiPolygon, 'lng-lat');
     const ewkt = `SRID=${srid};${wkt}`;
     const pp = this.placeholder(params, ewkt);
+    if ((field.geo?.srid ?? 4326) !== 4326) return `ST_Within(${quotedCol}, ST_GeomFromEWKT(${pp}))`;
     // ST_Within works on the geography type for cast-friendly comparison.
     return `ST_Within(${quotedCol}::geometry, ST_GeogFromText(${pp})::geometry)`;
   },
 };
+
+// A geoPoint column is `geography` only for SRID 4326; any other SRID is
+// `geometry(Point, srid)` (see columnType). Every value and search point used
+// to go through ST_GeogFromText, which PostGIS refuses for a projected SRID
+// ("Only lon/lat coordinate systems are supported in geography") and which
+// cannot be stored in a geometry column at all.
+function pgGeoLiteral(field: FieldDef, ph: string): string {
+  return (field.geo?.srid ?? 4326) === 4326 ? `ST_GeogFromText(${ph})` : `ST_GeomFromEWKT(${ph})`;
+}
+
+// Both sides of a distance: metres on the spheroid for lon/lat systems
+// (casting a geometry column in, say, NAD83 to geography), planar in the
+// system's own units (metres for 3857 / UTM / national grids) otherwise.
+function pgGeoPair(field: FieldDef, col: string, ph: string): [string, string] {
+  const srid = field.geo?.srid ?? 4326;
+  if (srid === 4326) return [col, `ST_GeogFromText(${ph})`];
+  if (isGeographicSrid(srid)) return [`${col}::geography`, `ST_GeomFromEWKT(${ph})::geography`];
+  return [col, `ST_GeomFromEWKT(${ph})`];
+}

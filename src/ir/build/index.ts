@@ -95,7 +95,7 @@ export function buildSelect(
     where,
     projection,
     hydration: hydration ? materialiseHydration(hydration, schema) : undefined,
-    orderBy: buildOrderBy(a.orderBy),
+    orderBy: buildOrderBy(a.orderBy, 'select'),
     limit: a.take ?? a.limit,
     offset: a.skip ?? a.offset,
     cursor: buildCursor(a.cursor),
@@ -285,18 +285,45 @@ const AGG_BUCKETS = new Set(['_count', '_avg', '_sum', '_min', '_max']);
 // (`{ _sum: { total: { gte: 1 } } }`). Prisma's real surface is field-first
 // (`{ total: { _sum: { gte: 1 } } }`), so we accept BOTH and flip field-first
 // into bucket-first here — one place, both the Mongo and SQL compilers benefit.
-function normalizeHaving(having: any): any {
-  if (!having || typeof having !== 'object') return having;
+const HAVING_OPS = new Set(['equals', 'not', 'gt', 'gte', 'lt', 'lte', 'in', 'notIn']);
+
+// Anything the compilers do not understand used to be skipped, so a typo'd
+// operator or bucket dropped the condition and every group came back.
+function havingError(model: ModelDef<any>, msg: string): Error {
+  return new Error(
+    `[forge] groupBy having on '${model.collection}': ${msg}\n` +
+    `  Shape: { _sum: { total: { gte: 100 } } } or { total: { _sum: { gte: 100 } } }; ` +
+    `buckets ${[...AGG_BUCKETS].join(', ')}; operators ${[...HAVING_OPS].join(', ')}.`,
+  );
+}
+
+function normalizeHaving(having: any, model: ModelDef<any>): any {
+  if (having == null) return undefined;
+  if (typeof having !== 'object') throw havingError(model, `expected an object, got ${JSON.stringify(having)}.`);
   const out: Record<string, any> = {};
+  const add = (bucket: string, field: string, opObj: unknown) => {
+    if (field !== '_all' && model.fields[field] == null) throw havingError(model, `'${field}' is not a column.`);
+    if (field === '_all' && bucket !== '_count') throw havingError(model, `_all only works with _count.`);
+    if (opObj === undefined) return;
+    if (!opObj || typeof opObj !== 'object' || Array.isArray(opObj)) {
+      throw havingError(model, `${bucket}.${field} takes an operator object, got ${JSON.stringify(opObj)}.`);
+    }
+    for (const [op, v] of Object.entries(opObj as Record<string, unknown>)) {
+      if (!HAVING_OPS.has(op)) throw havingError(model, `unknown operator '${op}' on ${bucket}.${field}.`);
+      if ((op === 'in' || op === 'notIn') && !Array.isArray(v)) throw havingError(model, `${op} takes an array.`);
+    }
+    out[bucket] = { ...(out[bucket] ?? {}), [field]: { ...(out[bucket]?.[field] ?? {}), ...(opObj as object) } };
+  };
   for (const [key, val] of Object.entries(having)) {
-    if (!val || typeof val !== 'object') continue;
+    if (val === undefined) continue;
+    if (!val || typeof val !== 'object') throw havingError(model, `${key} takes an object, got ${JSON.stringify(val)}.`);
     if (AGG_BUCKETS.has(key)) {
-      out[key] = { ...(out[key] ?? {}), ...(val as Record<string, any>) };
+      for (const [field, opObj] of Object.entries(val as Record<string, any>)) add(key, field, opObj);
     } else {
       // Field-first `{ field: { _sum: {op} } }` → `{ _sum: { field: {op} } }`.
       for (const [bucket, opObj] of Object.entries(val as Record<string, any>)) {
-        if (!AGG_BUCKETS.has(bucket)) continue;
-        (out[bucket] ??= {})[key] = opObj;
+        if (!AGG_BUCKETS.has(bucket)) throw havingError(model, `'${bucket}' under '${key}' is not an aggregate bucket.`);
+        add(bucket, key, opObj);
       }
     }
   }
@@ -333,13 +360,13 @@ export function buildGroupBy(
     model: modelKey,
     by: args.by,
     where,
-    having: normalizeHaving(args.having),
+    having: normalizeHaving(args.having, model),
     _count: args._count,
     _avg: args._avg,
     _sum: args._sum,
     _min: args._min,
     _max: args._max,
-    orderBy: buildOrderBy(args.orderBy),
+    orderBy: buildOrderBy(args.orderBy, 'groupBy'),
     limit: args.take ?? args.limit,
     offset: args.skip ?? args.offset,
   };

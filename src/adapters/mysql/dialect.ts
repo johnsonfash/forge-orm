@@ -1,6 +1,6 @@
 import type { FieldDef } from '../../schema/types';
 import type { Dialect } from '../postgres/dialect';
-import { toGeoWKT } from '../shared/wkt';
+import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
 import { jsonPathSpec } from '../json-path-spec';
 
 // MySQL dialect. Diverges from PG/SQLite:
@@ -146,9 +146,9 @@ export const MysqlDialect: Dialect = {
       // MySQL SRID 4326 uses lat-first axis order. POINT Z is unsupported in
       // 8.x — when dims=3 we drop altitude at storage but document round-trip
       // happens via the `alt` scalar (raw read returns ground point only).
-      const wkt = field.geo?.dims === 3 && typeof v.alt === 'number'
-        ? `POINT(${v.lat} ${v.lng})` // altitude dropped; see jsdoc on f.geoPoint dims=3
-        : `POINT(${v.lat} ${v.lng})`;
+      // Projected systems are x y, so lng first. Altitude is dropped (see
+      // the jsdoc on f.geoPoint dims=3).
+      const wkt = isGeographicSrid(srid) ? `POINT(${v.lat} ${v.lng})` : `POINT(${v.lng} ${v.lat})`;
       const ph = this.placeholder(params, wkt);
       return `ST_GeomFromText(${ph}, ${srid})`;
     }
@@ -162,20 +162,24 @@ export const MysqlDialect: Dialect = {
 
   geoNearClause(quotedCol, field, point, params) {
     const srid = field.geo?.srid ?? 4326;
-    // Axis-order quirk: lat-first for SRID 4326.
-    const wkt = `POINT(${point.lat} ${point.lng})`;
+    // Axis-order quirk: lat-first for geographic SRIDs.
+    const geographic = isGeographicSrid(srid);
+    const wkt = geographic ? `POINT(${point.lat} ${point.lng})` : `POINT(${point.lng} ${point.lat})`;
     const pp = this.placeholder(params, wkt);
     const ref = `ST_GeomFromText(${pp}, ${srid})`;
     if (point.withinMeters === undefined) return 'TRUE';
     const wm = this.placeholder(params, point.withinMeters);
-    return `ST_Distance_Sphere(${quotedCol}, ${ref}) < ${wm}`;
+    // ST_Distance_Sphere refuses a projected system; there ST_Distance is
+    // planar, in the system's units.
+    return `${geographic ? 'ST_Distance_Sphere' : 'ST_Distance'}(${quotedCol}, ${ref}) < ${wm}`;
   },
 
   geoDistanceExpr(quotedCol, field, point, params) {
     const srid = field.geo?.srid ?? 4326;
-    const wkt = `POINT(${point.lat} ${point.lng})`;
+    const geographic = isGeographicSrid(srid);
+    const wkt = geographic ? `POINT(${point.lat} ${point.lng})` : `POINT(${point.lng} ${point.lat})`;
     const pp = this.placeholder(params, wkt);
-    return `ST_Distance_Sphere(${quotedCol}, ST_GeomFromText(${pp}, ${srid}))`;
+    return `${geographic ? 'ST_Distance_Sphere' : 'ST_Distance'}(${quotedCol}, ST_GeomFromText(${pp}, ${srid}))`;
   },
 
   vectorDistanceClause(quotedCol, field, query, params) {
@@ -213,8 +217,8 @@ export const MysqlDialect: Dialect = {
 
   geoWithinPolygonClause(quotedCol, field, multiPolygon, params) {
     const srid = field.geo?.srid ?? 4326;
-    // MySQL SRID 4326 uses lat-first axis order — toGeoWKT handles it.
-    const wkt = toGeoWKT(multiPolygon, 'lat-lng');
+    // MySQL geographic SRIDs use lat-first axis order — toGeoWKT handles it.
+    const wkt = toGeoWKT(multiPolygon, isGeographicSrid(srid) ? 'lat-lng' : 'lng-lat');
     const pp = this.placeholder(params, wkt);
     return `ST_Within(${quotedCol}, ST_GeomFromText(${pp}, ${srid}))`;
   },

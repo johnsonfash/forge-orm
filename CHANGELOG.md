@@ -4,6 +4,90 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
+## Unreleased
+
+From a second review by a consuming app (Elevation), which audited its 99 raw
+SQL calls against forge. The bugs below were found by reading forge's code;
+each now has a test that failed before the fix.
+
+**Fixed: relation filters that matched every row.** A relation whose target
+is not a model in the schema (a typo in `rel.one('Writer', …)`) compiled to
+`TRUE` on SQL and to `{}` on MongoDB, so `where: { author: { is: { … } } }`
+filtered nothing. It throws now, naming the relation and the missing target.
+On IndexedDB *every* relation filter (`some`, `every`, `none`, `is`,
+`isNot`) matched every row: the row predicate had no join and returned true.
+They are now answered by scanning the related store and turning the filter
+into a key list, in `findMany`, `count`, `groupBy`, `updateMany`,
+`deleteMany` and nested `include` filters. Tests:
+`relation-filter-target.spec.ts`.
+
+**Fixed: `near` without a radius matched every row.** `where: { loc: { near:
+{ lng, lat } } }` with no `withinMeters` compiled to `TRUE` on every SQL
+database and kept every row on IndexedDB (MongoDB made it an unbounded
+distance sort). A vector `near` without `withinDistance` did the same. Both
+throw now and point at `orderBy: { loc: { nearTo } }` for nearest-first. A
+vector `near` / `nearTo` on SQLite was always `TRUE` / `0` (SQLite has no
+vector math over the JSON it stores); it throws instead. Tests:
+`near-radius.spec.ts`.
+
+**Fixed: a connection whose ROLLBACK failed went back into the pool.** On
+node-postgres, mysql2 and mariadb the failed ROLLBACK was swallowed and the
+connection released normally, still inside the aborted transaction or with a
+dead socket, for the next caller to inherit. It is destroyed now
+(`release(err)` on node-postgres, `destroy()` on mysql2 / mariadb). Also on
+node-postgres: a `stream` / `streamBatches` that the caller stopped early
+(`break` out of `findManyStream`) released its connection with the cursor's
+transaction still open; it is rolled back first. Tests:
+`rollback-broken-connection.spec.ts`.
+
+**Fixed: options that were accepted and ignored.** Each now does what it says
+or throws:
+
+- `orderBy` on a relation's column (`{ author: { name: 'asc' } }`) and an
+  aggregate `orderBy` outside `groupBy` were dropped, so rows came back
+  unsorted. They throw. A direction other than `asc` / `desc` throws (upper
+  case is accepted; `'DESC'` used to sort ascending).
+- A `where` inside `_count` (`_count: { select: { posts: { where } } }`) was
+  ignored and every child counted. It filters now, on every database.
+  `include: { _count: true }` counts every to-many relation; any other
+  `_count` shape throws.
+- `having` with an unknown operator, bucket or column was skipped, returning
+  every group. It throws. `in` and `notIn` are supported. IndexedDB ignored
+  `having` altogether and never sorted groups by an aggregate; MongoDB kept no
+  group when the `having` named an aggregate that was not also selected.
+- An unknown `include` key, a column under `include`, and an unknown
+  `select` key were skipped silently. They throw, listing the relations.
+- MongoDB `groupBy({ _count: { email: true } })` summed the values (0 for
+  text) instead of counting the rows where the column is set.
+
+Tests: `silent-options.spec.ts`, plus `aggregate-order.spec.ts` (an aggregate
+`orderBy` on a plain select now throws instead of being dropped).
+
+**Fixed: geo on a projected SRID.** A `f.geoPoint({ srid: 3857 })` column is
+`geometry(Point, 3857)` on Postgres, but every value and search point went
+through `ST_GeogFromText`, which PostGIS refuses for a projected system, so
+the column could not even be written. Values now use `ST_GeomFromEWKT`, and
+distance is planar in the system's units (lon / lat systems other than 4326
+are cast to geography and measured in metres). The same SRID was broken
+elsewhere too: MySQL wrote the point lat-first and measured with
+`ST_Distance_Sphere` (refused for projected systems), SQL Server stored it as
+`GEOGRAPHY` (refused), SpatiaLite and DuckDB measured it as degrees on a
+sphere, and IndexedDB with haversine. Each uses planar distance now; MongoDB,
+whose GeoJSON is WGS84 by definition, throws; `f.geoPoint({ fallback: true })`
+refuses a projected SRID. Tests: `geo-projected-srid.spec.ts` (live PostGIS
+and MySQL).
+
+**Fixed: `contains` / `startsWith` / `endsWith` on a uuid column.** Postgres
+and DuckDB have no `LIKE` for `uuid` ("operator does not exist: uuid ~~
+unknown"); the column's text is matched now, and `mode: 'insensitive'`
+(`LOWER(uuid)`) works too. Tests: `uuid-like.spec.ts`.
+
+**Docs: LOCKING.md** taught hand-written `SELECT … FOR UPDATE` through
+`$queryRaw` on Postgres, MySQL and SQL Server, though `lock:` covers all
+three. Every example now uses `lock: 'update'` (with `skipLocked` /
+`nowait`) or `updateFirst`, and raw SQL is kept for what `lock:` does not
+cover (advisory locks, `LOCK TABLE`, session settings).
+
 ## 2.31.0 — delete rules on text links, list updates and job claims, on every database
 
 From a review by a consuming app (Elevation) that had fallen back to raw

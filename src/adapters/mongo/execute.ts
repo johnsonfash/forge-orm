@@ -29,6 +29,8 @@ import type { ObjectId } from 'mongodb';
 import { mongo } from './bson';
 import { hydrateManyRelation, hydrateOneRelation, type WindowedPaging } from '../../ir/hydrate-many';
 import { softDeleteField } from '../../ir/build/soft-delete';
+import { assertMongoGeoSrid } from '../shared/wkt';
+import { unknownTargetError } from '../../ir/build/where';
 
 interface ExecOpts {
   session?: ClientSession;
@@ -274,7 +276,8 @@ async function resolveRelationFilters(model: ModelDef<any>, tree: WhereTree, opt
   }
   const rel = model.relations()[tree.relation];
   const target = rel ? ((schema as any)[rel.target] as ModelDef<any> | undefined) : undefined;
-  if (!rel || !target) return tree;
+  if (!rel) throw new Error(`[forge] '${model.collection}' has no relation '${tree.relation}' to filter on.`);
+  if (!target) throw unknownTargetError(model, tree.relation, rel.target);
   const owning = model.fields[rel.on] != null;
   const parentField = owning ? rel.on : rel.refs;
   const childKey = appKeyToDbKey(owning ? rel.refs : rel.on);
@@ -371,6 +374,7 @@ async function executeSelectWithGeoNear(
   nearToEntry: NonNullable<SelectNode['orderBy']>[number],
   opts: ExecOpts,
 ): Promise<any[]> {
+  assertMongoGeoSrid((model.fields as any)?.[nearToEntry.field], `orderBy.${nearToEntry.field}.nearTo`);
   const artifact = compileSelect(node, model);
   const coll = mongoDb(opts).collection(artifact.collection);
   const sessOpt = opts.session ? { session: opts.session } : undefined;
@@ -534,7 +538,7 @@ async function applyProjectionAndHydration(
 ): Promise<void> {
   if (rows.length === 0) return;
   if (node.projection?.counts?.length) {
-    await applyRelationCounts(rows, model, node.projection.counts, opts);
+    await applyRelationCounts(rows, model, node.projection.counts, opts, node.projection.countWhere);
   }
   if (node.hydration?.length) {
     await hydrate(rows, model, node.hydration, opts);
@@ -875,15 +879,16 @@ async function applyRelationCounts(
   parentModel: ModelDef<any>,
   counts: string[],
   opts: ExecOpts,
+  countWhere?: Record<string, WhereTree>,
 ): Promise<void> {
   if (rows.length === 0) return;
   const relMap = parentModel.relations();
   for (const r of rows) r._count = r._count ?? {};
   for (const relName of counts) {
     const rel = relMap[relName];
-    if (!rel) continue;
+    if (!rel) throw new Error(`[forge] _count: '${parentModel.collection}' has no relation '${relName}'.`);
     const targetModel = (schema as any)[rel.target] as ModelDef<any> | undefined;
-    if (!targetModel) continue;
+    if (!targetModel) throw unknownTargetError(parentModel, relName, rel.target);
     const coll = mongoDb(opts).collection(targetModel.collection);
     const refs = unique(rows.map((r) => r[rel.refs]).filter(notNull));
     const fkDef = getFieldDef(targetModel, rel.on);
@@ -899,8 +904,10 @@ async function applyRelationCounts(
     const sd = softDeleteField(targetModel);
     const match: Record<string, unknown> = { [appKeyToDbKey(rel.on)]: { $in: coerced } };
     if (sd) match[appKeyToDbKey(sd)] = null;
+    let filter = countWhere?.[relName];
+    if (filter && hasRelationFilter(filter)) filter = await resolveRelationFilters(targetModel, filter, opts);
     const grouped = await coll.aggregate([
-      { $match: match },
+      ...compileMatchStages(targetModel, filter, match).stages,
       { $group: { _id: `$${appKeyToDbKey(rel.on)}`, c: { $sum: 1 } } },
     ], opts.session ? { session: opts.session } : undefined).toArray();
     const byFk = new Map<string, number>();

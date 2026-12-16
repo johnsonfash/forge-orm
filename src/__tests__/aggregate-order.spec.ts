@@ -103,21 +103,14 @@ describe('Mongo groupBy', () => {
 });
 
 describe('a plain select has no aggregates to sort by', () => {
-  test('an aggregate entry is dropped rather than emitted as a column', () => {
-    // `"orders"."_sum"` is not a column; emitting it would be a SQL error.
-    const sql = (compileSelect(
-      buildSelect('order', Order, { orderBy: [{ _sum: { total: 'desc' } }] } as never, 'many'),
-      Order,
-    ) as { sql: string }).sql;
-    expect(sql).not.toContain('_sum');
-    expect(sql).not.toContain('ORDER BY');
+  test('an aggregate entry is refused (it used to be dropped, so the rows came back unsorted)', () => {
+    expect(() => buildSelect('order', Order, { orderBy: [{ _sum: { total: 'desc' } }] } as never, 'many'))
+      .toThrow(/only exists on groupBy/);
   });
 
-  test('a plain column sort alongside it still applies', () => {
+  test('a plain column sort still compiles', () => {
     const sql = (compileSelect(
-      buildSelect('order', Order, {
-        orderBy: [{ _sum: { total: 'desc' } }, { customer_id: 'asc' }],
-      } as never, 'many'),
+      buildSelect('order', Order, { orderBy: [{ customer_id: 'asc' }] } as never, 'many'),
       Order,
     ) as { sql: string }).sql;
     expect(sql).toContain('ORDER BY "orders"."customer_id" ASC');

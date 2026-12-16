@@ -2,7 +2,7 @@
 
 Explicit pessimistic locking — row locks (SELECT FOR UPDATE), shared locks, advisory locks, SKIP LOCKED for work queues. This page documents what each dialect supports, what forge exposes, and the lock-ordering / lock-timeout / deadlock-retry patterns that keep systems live under contention.
 
-The [Transactions deep-dive](./TRANSACTIONS.md) covers `$transaction` itself; this doc is the layer above — what happens *inside* the tx callback when two writers want the same row. On Postgres, row locks are a `lock:` option on the read API; on the other dialects the examples below use forge's raw-SQL escape hatch (`tx.$executeRaw`, `tx.$queryRaw`) issuing the dialect's locking statement, with the wrapper layer used for the rest of the tx body.
+The [Transactions deep-dive](./TRANSACTIONS.md) covers `$transaction` itself; this doc is the layer above — what happens *inside* the tx callback when two writers want the same row. On Postgres, MySQL / MariaDB and SQL Server, row locks are a `lock:` option on the read API (`findFirst`, `findUnique`, `findMany` and the `OrThrow` forms), so you do not write `FOR UPDATE` by hand. Raw SQL (`tx.$queryRaw`, `tx.$executeRaw`) is only for what the option does not cover: `FOR UPDATE OF`, `LOCK TABLE`, advisory locks, session settings.
 
 Everything below assumes 2.5.x. The implementation files worth knowing about are `src/factory.ts` (where the `tx` proxy hands a `session` to every wrapped call), `src/adapters/<dialect>/adapter.ts` for the per-dialect raw paths, and `src/adapters/postgres/migrate.ts` — the one place inside forge itself that takes a lock (a transaction-scoped advisory lock around `forge push` so two concurrent CI deploys don't race the DDL plan).
 
@@ -114,20 +114,16 @@ Postgres exposes the richest lock vocabulary. Five row-lock modes, two wait modi
 | `FOR SHARE`         | Shared lock. Multiple readers can hold simultaneously; blocks `FOR UPDATE` / `FOR NO KEY UPDATE`. | "I'm reading this row and I need it to stay stable until commit, but I'm not going to update it." |
 | `FOR KEY SHARE`     | Weakest shared. Only blocks `FOR UPDATE`. Used implicitly by FK references.                     | Rarely written explicitly; FK validation takes this lock automatically. |
 
-The forge shape — issue the locking `SELECT` first, then do the work with the wrapped API:
+The forge shape — read with `lock:` first, then do the work with the same API:
 
 ```ts
 await db.$transaction(async (tx) => {
-  // Lock the row.
-  const rows = await tx.$queryRaw<{ id: string; balance: number }[]>`
-    SELECT id, balance FROM account WHERE id = ${acctId} FOR UPDATE
-  `;
-  if (rows.length === 0) throw new Error('account missing');
-  const acct = rows[0];
+  // SELECT … FOR UPDATE
+  const acct = await tx.account.findUniqueOrThrow({ where: { id: acctId }, lock: 'update' });
   if (acct.balance < amount) throw new Error('insufficient');
 
   // Now safe to update. The lock prevents concurrent writers from sneaking
-  // between the SELECT and the UPDATE.
+  // between the read and the update.
   await tx.account.update({
     where: { id: acctId },
     data: { balance: { decrement: amount } },
@@ -135,11 +131,11 @@ await db.$transaction(async (tx) => {
 });
 ```
 
-The two wait modifiers — `NOWAIT` and `SKIP LOCKED` — both go at the end of the locking clause:
+The two wait modifiers — `NOWAIT` and `SKIP LOCKED` — are options on the lock:
 
-```sql
-SELECT … FOR UPDATE NOWAIT       -- fail immediately if row is locked
-SELECT … FOR UPDATE SKIP LOCKED  -- silently drop locked rows from the result
+```ts
+lock: { mode: 'update', nowait: true }      // FOR UPDATE NOWAIT: fail at once if the row is locked
+lock: { mode: 'update', skipLocked: true }  // FOR UPDATE SKIP LOCKED: leave locked rows out of the result
 ```
 
 `NOWAIT` raises `55P03 / lock_not_available` (mapped to nothing in forge — bubbles as the underlying `pg.DatabaseError`). `SKIP LOCKED` raises nothing; locked rows are simply absent from the returned set. The work-queue pattern uses `SKIP LOCKED`; the user-facing "this resource is busy" UI uses `NOWAIT`.
@@ -156,22 +152,16 @@ MySQL's vocabulary is narrower:
 
 ```ts
 await db.$transaction(async (tx) => {
-  const rows = await tx.$queryRaw<{ id: number; qty: number }[]>`
-    SELECT id, qty FROM inventory WHERE sku = ${sku} FOR UPDATE
-  `;
-  if (!rows[0] || rows[0].qty < requested) throw new Error('out of stock');
+  // SELECT … FOR UPDATE
+  const inv = await tx.inventory.findFirst({ where: { sku }, lock: 'update' });
+  if (!inv || inv.qty < requested) throw new Error('out of stock');
   await tx.inventory.update({
     where: { sku }, data: { qty: { decrement: requested } },
   });
 });
 ```
 
-`NOWAIT` and `SKIP LOCKED` are MySQL 8.0+. Same placement, same semantics:
-
-```sql
-SELECT … FOR UPDATE NOWAIT
-SELECT … FOR UPDATE SKIP LOCKED
-```
+`NOWAIT` and `SKIP LOCKED` (`lock: { mode: 'update', nowait: true }` / `skipLocked: true`) are MySQL 8.0.1+ / MariaDB 10.6+. Same semantics as Postgres.
 
 On 5.7 you don't have either — you can simulate `NOWAIT` by setting a short `innodb_lock_wait_timeout` (see [Lock timeout](#lock-timeout)) and catching the resulting `ER_LOCK_WAIT_TIMEOUT` (mapped to `P2034`). There's no equivalent for `SKIP LOCKED` on 5.7; if you need a work queue and you're stuck on 5.7, claim rows with a `UPDATE … LIMIT 1` that flips a `claimed_by` column and check `affectedRows` — see [(b) Job queue with `SKIP LOCKED`](#b-job-queue-with-skip-locked) for the 8.0+ pattern and the 5.7 fallback.
 
@@ -227,37 +217,21 @@ MSSQL exposes locking through **table hints** rather than a separate `FOR UPDATE
 | `NOWAIT`            | The `NOWAIT` equivalent — raise error 1222 (lock request timed out) immediately if the row is locked. Apply via `SET LOCK_TIMEOUT 0` per-session rather than as a hint. |
 | `TABLOCKX`          | Exclusive table lock. Use only when you mean it.                                                |
 
-The canonical "read for update" hint combination is `WITH (UPDLOCK, HOLDLOCK)` — pre-marks the row exclusive and holds the lock to commit:
+forge writes the hints for you. `lock: 'update'` reads `WITH (UPDLOCK, ROWLOCK)` — the row is pre-marked exclusive, and an update lock is held to the end of the transaction:
 
 ```ts
 await db.$transaction(async (tx) => {
-  const rows = await tx.$queryRaw<{ id: string; balance: number }[]>`
-    SELECT id, balance FROM account WITH (UPDLOCK, HOLDLOCK) WHERE id = ${acctId}
-  `;
-  if (rows.length === 0) throw new Error('account missing');
-  if (rows[0].balance < amount) throw new Error('insufficient');
+  const acct = await tx.account.findUniqueOrThrow({ where: { id: acctId }, lock: 'update' });
+  if (acct.balance < amount) throw new Error('insufficient');
   await tx.account.update({
     where: { id: acctId }, data: { balance: { decrement: amount } },
   });
 });
 ```
 
-For the work-queue pattern, combine `READPAST` with `UPDLOCK`:
+For the work-queue pattern, `lock: { mode: 'update', skipLocked: true }` adds `READPAST`: it locks one pending job and skips anything another worker already holds. Simpler still, `updateFirst` with `orderBy` claims a row in one call on every database — see [Claiming work on any database](#claiming-work-on-any-database--updatefirst--orderby).
 
-```sql
-SELECT TOP (1) id FROM job WITH (UPDLOCK, READPAST)
-WHERE status = 'pending' ORDER BY created_at
-```
-
-— picks one pending job, locks it for update, skips anything another worker has already locked. See [(b) Job queue with `SKIP LOCKED`](#b-job-queue-with-skip-locked).
-
-For `NOWAIT` semantics, set `LOCK_TIMEOUT` to 0 at the start of the tx:
-
-```ts
-await tx.$executeRaw`SET LOCK_TIMEOUT 0`;
-```
-
-The session keeps that setting for the rest of the tx (and beyond, on most driver pools — you'll want to reset it before commit if your driver reuses connections without resetting).
+`lock: { mode: 'update', nowait: true }` adds the `NOWAIT` hint, which fails with error 1222 instead of waiting. (`SET LOCK_TIMEOUT 0` through `tx.$executeRaw` does the same for every statement in the session; reset it before commit if your pool reuses connections.)
 
 Default isolation on MSSQL is `READ COMMITTED` (see [TRANSACTIONS.md › MSSQL](./TRANSACTIONS.md#mssql)). Lock escalation kicks in around 5,000 locks per object — when you're locking many rows at once and want to stay at row grain, add `ROWLOCK` to the hint list.
 
@@ -457,41 +431,31 @@ The classic shape: N workers want to claim work from a job table without any two
 
 `SELECT … FOR UPDATE SKIP LOCKED` is the fix. The first worker takes the lock; subsequent workers see the row as locked and silently skip it, picking the next eligible row instead. The result set returned to each worker is disjoint — no claim-race.
 
-Postgres:
+Postgres, MySQL 8.0+ and SQL Server (where forge writes it as `WITH (UPDLOCK, READPAST)`):
 
 ```ts
 async function claimJob(workerId: string): Promise<Job | null> {
   return db.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM job
-      WHERE status = 'pending'
-      ORDER BY created_at
-      LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    `;
-    if (rows.length === 0) return null;
+    // SELECT … ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED
+    const [next] = await tx.job.findMany({
+      where: { status: 'pending' },
+      orderBy: { created_at: 'asc' },
+      take: 1,
+      lock: { mode: 'update', skipLocked: true },
+    });
+    if (!next) return null;
 
-    const job = await tx.job.update({
-      where: { id: rows[0].id },
+    return tx.job.update({
+      where: { id: next.id },
       data:  { status: 'claimed', claimed_by: workerId, claimed_at: new Date() },
     });
-    return job;
   });
 }
 ```
 
-The tx commits, the lock releases, the row is now `claimed` and the index condition filters it out of every other worker's `SELECT`. The next call to `claimJob` from any worker sees the next pending row.
+The tx commits, the lock releases, the row is now `claimed` and the index condition filters it out of every other worker's read. The next call to `claimJob` from any worker sees the next pending row.
 
-MySQL 8.0+: identical syntax, identical semantics.
-
-MSSQL: `WITH (UPDLOCK, READPAST)` instead of `FOR UPDATE SKIP LOCKED`:
-
-```sql
-SELECT TOP (1) id FROM job WITH (UPDLOCK, READPAST)
-WHERE status = 'pending' ORDER BY created_at
-```
-
-— see [(b) Job queue with `SKIP LOCKED`](#b-job-queue-with-skip-locked) for the full worked version including the 5.7 fallback (no `SKIP LOCKED` available — use `UPDATE … LIMIT 1` and read `affectedRows`).
+When the claim is "set these columns on the row", `updateFirst` does the read and the write in one call, on every database (it uses `SKIP LOCKED` where there is one): see [Claiming work on any database](#claiming-work-on-any-database--updatefirst--orderby).
 
 Two correctness rules.
 
@@ -512,9 +476,8 @@ Postgres / MySQL 8.0+:
 ```ts
 try {
   await db.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM document WHERE id = ${docId} FOR UPDATE NOWAIT
-    `;
+    // SELECT … FOR UPDATE NOWAIT
+    const doc = await tx.document.findUniqueOrThrow({ where: { id: docId }, lock: { mode: 'update', nowait: true } });
     // ...edit...
   });
 } catch (err) {
@@ -528,19 +491,9 @@ try {
 
 `NOWAIT` errors are *not* mapped to `P2034` because they aren't retryable in the same sense — retrying immediately just produces another `NOWAIT` failure. The right response is to surface "busy" to the caller and let them decide whether to retry with a backoff or give up.
 
-MSSQL doesn't have a per-statement `NOWAIT`. Use `SET LOCK_TIMEOUT 0` at the start of the tx to make every lock acquisition non-blocking:
+On SQL Server the same option adds the `NOWAIT` table hint. To make *every* lock in the transaction non-blocking instead, set `SET LOCK_TIMEOUT 0` with `tx.$executeRaw` at the start.
 
-```ts
-await db.$transaction(async (tx) => {
-  await tx.$executeRaw`SET LOCK_TIMEOUT 0`;
-  const rows = await tx.$queryRaw`
-    SELECT id FROM document WITH (UPDLOCK, HOLDLOCK) WHERE id = ${docId}
-  `;
-  // ...
-});
-```
-
-A `LOCK_TIMEOUT 0` failure surfaces as error 1222 ("lock request timed out"), distinct from the deadlock-victim 1205 — only 1205 is mapped to `P2034`, the 1222 bubbles. SQLite's equivalent is the default — `PRAGMA busy_timeout = 0` means `SQLITE_BUSY` surfaces immediately, which is the same behaviour without any per-tx setup.
+A `NOWAIT` / `LOCK_TIMEOUT 0` failure surfaces as error 1222 ("lock request timed out"), distinct from the deadlock-victim 1205 — only 1205 is mapped to `P2034`, the 1222 bubbles. SQLite's equivalent is the default — `PRAGMA busy_timeout = 0` means `SQLITE_BUSY` surfaces immediately, which is the same behaviour without any per-tx setup.
 
 ---
 
@@ -657,11 +610,12 @@ async function transfer(fromId: string, toId: string, amount: number) {
     // Lock both accounts in id order — not in transfer direction.
     const [firstId, secondId] = fromId < toId ? [fromId, toId] : [toId, fromId];
 
-    const rows = await tx.$queryRaw<{ id: string; balance: number }[]>`
-      SELECT id, balance FROM account WHERE id IN (${firstId}, ${secondId})
-      ORDER BY id
-      FOR UPDATE
-    `;
+    // SELECT … WHERE id IN (…) ORDER BY id FOR UPDATE
+    const rows = await tx.account.findMany({
+      where: { id: { in: [firstId, secondId] } },
+      orderBy: { id: 'asc' },
+      lock: 'update',
+    });
     const from = rows.find(r => r.id === fromId)!;
     if (from.balance < amount) throw new Error('insufficient');
 
@@ -674,7 +628,7 @@ async function transfer(fromId: string, toId: string, amount: number) {
 
 A `transfer(A, B, 10)` and a concurrent `transfer(B, A, 5)` both lock A first, then B — they serialise instead of deadlocking. The mirror-image deadlock window is gone.
 
-This works because the locking `SELECT` takes both locks atomically in id order. Without the canonical sort, `transfer(A, B)` would lock A then try to lock B, and `transfer(B, A)` would lock B then try to lock A — the classic deadlock pattern.
+This works because the locking read takes both locks in id order. Without the canonical sort, `transfer(A, B)` would lock A then try to lock B, and `transfer(B, A)` would lock B then try to lock A — the classic deadlock pattern.
 
 Apply this everywhere you take more than one lock in a single tx. Pick a stable key (the primary key is the obvious one; sometimes you need a derived key like `min(table_name, id)`-as-string), sort by it, lock in sorted order. The cost is a `sort` and a slightly less natural query shape; the benefit is no deadlocks from same-shape txs running concurrently.
 
@@ -690,8 +644,8 @@ The anti-pattern:
 
 ```ts
 await db.$transaction(async (tx) => {
-  const rows = await tx.$queryRaw`SELECT * FROM user WHERE id = ${id} FOR UPDATE`;
-  const score = await fraudService.check(rows[0]);   // 800ms HTTP call holding the lock
+  const user = await tx.user.findUniqueOrThrow({ where: { id }, lock: 'update' });
+  const score = await fraudService.check(user);   // 800ms HTTP call holding the lock
   if (score.ok) {
     await tx.user.update({ where: { id }, data: { ... } });
   } else {
@@ -710,9 +664,9 @@ if (!score.ok) throw new Error('blocked');
 
 // 2. Re-enter the tx for the actual mutation. The lock is held for milliseconds.
 await db.$transaction(async (tx) => {
-  const rows = await tx.$queryRaw`SELECT * FROM user WHERE id = ${id} FOR UPDATE`;
+  const locked = await tx.user.findUniqueOrThrow({ where: { id }, lock: 'update' });
   // Optional: re-check the precondition under the lock to handle the read-then-write race.
-  if (rows[0].version !== user.version) throw new Error('stale');
+  if (locked.version !== user.version) throw new Error('stale');
   await tx.user.update({ where: { id }, data: { ... } });
 });
 ```
@@ -834,12 +788,10 @@ The pessimistic fix:
 ```ts
 async function placeOrder(sku: string, requested: number) {
   return db.$transaction(async (tx) => {
-    // Postgres / MySQL.
-    const rows = await tx.$queryRaw<{ id: number; qty: number }[]>`
-      SELECT id, qty FROM inventory WHERE sku = ${sku} FOR UPDATE
-    `;
-    if (rows.length === 0) throw new Error('unknown sku');
-    if (rows[0].qty < requested) throw new Error('out of stock');
+    // Postgres / MySQL / SQL Server: SELECT … FOR UPDATE (UPDLOCK on SQL Server).
+    const inv = await tx.inventory.findFirst({ where: { sku }, lock: 'update' });
+    if (!inv) throw new Error('unknown sku');
+    if (inv.qty < requested) throw new Error('out of stock');
 
     await tx.inventory.update({
       where: { sku }, data: { qty: { decrement: requested } },
@@ -849,7 +801,7 @@ async function placeOrder(sku: string, requested: number) {
 }
 ```
 
-The `FOR UPDATE` is held until the tx commits. A concurrent `placeOrder` for the same SKU sits on the `SELECT FOR UPDATE` until the first one commits, then re-reads the post-decrement `qty` and either succeeds with what's left or fails with "out of stock." No oversell.
+The lock is held until the tx commits. A concurrent `placeOrder` for the same SKU waits on its locking read until the first one commits, then re-reads the post-decrement `qty` and either succeeds with what's left or fails with "out of stock." No oversell.
 
 The optimistic alternative for the same problem is `updateMany` with a `qty >= requested` predicate — atomic at the row-lock level the database takes for the UPDATE, no explicit `FOR UPDATE` needed:
 
@@ -873,7 +825,7 @@ For single-row inventory updates this is usually the better choice — fewer rou
 
 N worker processes drain a `job` table. Every worker calls `claimJob()` in a loop; each call should return a distinct row or `null` if the queue is empty.
 
-On Postgres the claim is one typed call — `tx.job.findMany({ where: { status: 'pending' }, orderBy: { created_at: 'asc' }, take: 1, lock: { mode: 'update', skipLocked: true } })`. The raw form below is the same SQL and also runs on MySQL 8.0+.
+The claim is one typed read with `lock: { mode: 'update', skipLocked: true }` on Postgres, MySQL 8.0+ and SQL Server — or, on every database including SQLite and MongoDB, one `updateFirst` with `orderBy` (shown after).
 
 ```ts
 const Job = model('job', {
@@ -893,50 +845,33 @@ const Job = model('job', {
 
 async function claimJob(workerId: string): Promise<Job | null> {
   return db.$transaction(async (tx) => {
-    // Postgres / MySQL 8.0+.
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM job
-      WHERE status = 'pending'
-      ORDER BY created_at
-      LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    `;
-    if (rows.length === 0) return null;
+    // Postgres / MySQL 8.0+ / SQL Server (WITH (UPDLOCK, READPAST)).
+    const [next] = await tx.job.findMany({
+      where: { status: 'pending' },
+      orderBy: { created_at: 'asc' },
+      take: 1,
+      lock: { mode: 'update', skipLocked: true },
+    });
+    if (!next) return null;
 
     return tx.job.update({
-      where: { id: rows[0].id },
+      where: { id: next.id },
       data:  { status: 'claimed', claimed_by: workerId, claimed_at: new Date() },
     });
   });
 }
+
+// Any database, one call: the read and the write are one claim.
+const job = await db.job.updateFirst({
+  where: { status: 'pending' },
+  orderBy: { created_at: 'asc' },
+  data: { status: 'claimed', claimed_by: workerId, claimed_at: new Date() },
+}); // → the claimed row, or null
 ```
 
-Two workers calling `claimJob` simultaneously see disjoint result sets — worker A's `SELECT` returns the oldest pending row and locks it; worker B's `SELECT` sees A's lock, skips that row, and returns the next one. Neither waits.
+Two workers calling `claimJob` simultaneously see disjoint result sets — worker A's read returns the oldest pending row and locks it; worker B's read sees A's lock, skips that row, and returns the next one. Neither waits.
 
-For MSSQL the equivalent is `WITH (UPDLOCK, READPAST)`:
-
-```ts
-const rows = await tx.$queryRaw<{ id: string }[]>`
-  SELECT TOP (1) id FROM job WITH (UPDLOCK, READPAST)
-  WHERE status = 'pending' ORDER BY created_at
-`;
-```
-
-For MySQL 5.7 (no `SKIP LOCKED`), use an `UPDATE … LIMIT 1` and check `affectedRows`:
-
-```ts
-const result = await tx.$executeRaw`
-  UPDATE job SET status = 'claimed', claimed_by = ${workerId}, claimed_at = NOW()
-  WHERE status = 'pending'
-  ORDER BY created_at
-  LIMIT 1
-`;
-if (result.count === 0) return null;
-// Re-read the row we just claimed.
-return tx.job.findFirst({ where: { claimed_by: workerId, status: 'claimed' } });
-```
-
-— atomic at the row-lock level the UPDATE takes, but you can't read the claimed row's id in the same statement on 5.7. The re-read is fine because the `claimed_by` predicate uniquely identifies the row.
+MySQL 5.7 has no `SKIP LOCKED` (the server rejects the syntax). There, use `lock: 'update'`: a second worker waits for the first to commit and then sees the row as claimed, rather than skipping it.
 
 The job-claimed row needs an "I died holding this" recovery path: a separate sweep query that re-pendings rows where `status = 'claimed' AND claimed_at < NOW() - INTERVAL '5 minutes' AND claimed_by NOT IN (active_workers)`. Without it, a worker crash strands the job in `claimed` state indefinitely.
 
@@ -993,17 +928,14 @@ For SQLite / DuckDB / Mongo, model the singleton with a `_leases` row as shown a
 
 ### (d) MSSQL `UPDLOCK` pattern
 
-The MSSQL-flavoured deduct-inventory. The hint vocabulary is `WITH (UPDLOCK, HOLDLOCK, ROWLOCK)` — update lock + held to commit + force row grain.
+The MSSQL-flavoured deduct-inventory. `lock: 'update'` reads `WITH (UPDLOCK, ROWLOCK)` — an update lock (held to the end of the transaction) at row grain. Write the hints by hand with `$queryRaw` only when you need others, such as `HOLDLOCK` for a range.
 
 ```ts
 async function placeOrder(sku: string, requested: number) {
   return db.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<{ id: number; qty: number }[]>`
-      SELECT id, qty FROM inventory WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
-      WHERE sku = ${sku}
-    `;
-    if (rows.length === 0) throw new Error('unknown sku');
-    if (rows[0].qty < requested) throw new Error('out of stock');
+    const inv = await tx.inventory.findFirst({ where: { sku }, lock: 'update' });
+    if (!inv) throw new Error('unknown sku');
+    if (inv.qty < requested) throw new Error('out of stock');
 
     await tx.inventory.update({
       where: { sku }, data: { qty: { decrement: requested } },
@@ -1013,24 +945,22 @@ async function placeOrder(sku: string, requested: number) {
 }
 ```
 
-The three-hint combination:
+The hints:
 
-* `UPDLOCK` — pre-mark the row as "I intend to update it." Update locks are exclusive against other update / exclusive locks but compatible with already-taken shared locks, so they don't immediately escalate a read-mostly workload.
-* `HOLDLOCK` — hold the lock until commit. Without it, shared/update locks are released as soon as the read finishes, which loses the atomicity guarantee.
+* `UPDLOCK` — pre-mark the row as "I intend to update it." Update locks are exclusive against other update / exclusive locks but compatible with already-taken shared locks, so they don't immediately escalate a read-mostly workload. An update lock is held to the end of the transaction.
+* `HOLDLOCK` — serializable for that read: also locks the key range, so no new matching row can appear. Only needed when the absence of rows matters.
 * `ROWLOCK` — force the planner to stay at row grain instead of escalating to page or table. Useful when many concurrent orders are hitting the same SKU range and you'd rather absorb the row-lock overhead than pay the page-lock false-sharing penalty.
 
-For the work-queue dequeue on MSSQL:
+For the work-queue dequeue on MSSQL, `lock: { mode: 'update', skipLocked: true }` adds `READPAST`, the `SKIP LOCKED` equivalent:
 
 ```ts
-const rows = await tx.$queryRaw<{ id: string }[]>`
-  SELECT TOP (1) id FROM job WITH (UPDLOCK, READPAST, ROWLOCK)
-  WHERE status = 'pending' ORDER BY created_at
-`;
+const [next] = await tx.job.findMany({
+  where: { status: 'pending' }, orderBy: { created_at: 'asc' }, take: 1,
+  lock: { mode: 'update', skipLocked: true },   // SELECT TOP (1) … WITH (UPDLOCK, ROWLOCK, READPAST)
+});
 ```
 
-— `READPAST` is the `SKIP LOCKED` equivalent; same semantics, same use case. Combine with `UPDLOCK` and `ROWLOCK` for the classic worker-claim pattern.
-
-For the `NOWAIT` flavour, add `SET LOCK_TIMEOUT 0` at the start of the tx (see [`NOWAIT`](#nowait--fail-fast)) — the per-tx setting makes every lock acquisition fail-fast with error 1222.
+For the `NOWAIT` flavour, `lock: { mode: 'update', nowait: true }` fails fast with error 1222 (see [`NOWAIT`](#nowait--fail-fast)).
 
 The error code mapping on MSSQL: 1205 (deadlock victim) → `P2034`; 1222 (lock timeout) bubbles as raw mssql error. Catch and branch as needed.
 
@@ -1047,4 +977,4 @@ The error code mapping on MSSQL: 1205 (deadlock victim) → `P2034`; 1222 (lock 
 * [MSSQL.md](./MSSQL.md) — table hints (`UPDLOCK`, `HOLDLOCK`, `ROWLOCK`, `READPAST`, `TABLOCKX`), `sp_getapplock` advisory locks, lock escalation thresholds.
 * [INDEXES.md](./INDEXES.md) — partial-filter indexes for the `WHERE status = 'pending'` work-queue pattern; covering indexes that let `FOR UPDATE` lock fewer rows.
 * [EVENTS.md](./EVENTS.md) — the `query` event stream that correlates with lock waits (slow `UPDATE` durations under contention).
-* [RAW-SQL.md](./RAW-SQL.md) — the `$queryRaw` / `$executeRaw` API every example here uses to issue dialect-specific locking statements.
+* [RAW-SQL.md](./RAW-SQL.md) — the `$queryRaw` / `$executeRaw` API, for the locking statements `lock:` does not cover (advisory locks, `LOCK TABLE`, session settings).

@@ -3,7 +3,7 @@
 
 import type { FieldDef } from '../../schema/types';
 import type { Dialect } from '../postgres/dialect';
-import { toGeoWKT } from '../shared/wkt';
+import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
 import { jsonPathSpec } from '../json-path-spec';
 
 export const MssqlDialect: Dialect = {
@@ -97,7 +97,10 @@ export const MssqlDialect: Dialect = {
       case 'stringArray':return 'NVARCHAR(MAX)';
       case 'intArray':   return 'NVARCHAR(MAX)';
       case 'geoPoint':
-        return field.geo?.fallback ? 'NVARCHAR(MAX)' : 'GEOGRAPHY';
+        if (field.geo?.fallback) return 'NVARCHAR(MAX)';
+        // geography only accepts geodetic SRIDs; 3857 / UTM / national grids
+        // are planar and need geometry.
+        return isGeographicSrid(field.geo?.srid) ? 'GEOGRAPHY' : 'GEOMETRY';
       case 'vector': {
         // SQL Server 2025 / Azure SQL native VECTOR type.
         const dims = field.vector?.dims;
@@ -138,7 +141,7 @@ export const MssqlDialect: Dialect = {
         ? `POINT(${v.lng} ${v.lat} ${v.alt})`
         : `POINT(${v.lng} ${v.lat})`;
       const ph = this.placeholder(params, wkt);
-      return `geography::STGeomFromText(${ph}, ${srid})`;
+      return `${mssqlGeoType(srid)}::STGeomFromText(${ph}, ${srid})`;
     }
     if (field.kind === 'vector' && Array.isArray(value)) {
       const dims = field.vector?.dims;
@@ -152,7 +155,7 @@ export const MssqlDialect: Dialect = {
     const srid = field.geo?.srid ?? 4326;
     const wkt = `POINT(${point.lng} ${point.lat})`;
     const pp = this.placeholder(params, wkt);
-    const ref = `geography::STGeomFromText(${pp}, ${srid})`;
+    const ref = `${mssqlGeoType(srid)}::STGeomFromText(${pp}, ${srid})`;
     if (point.withinMeters === undefined) return this.trueLiteral;
     const wm = this.placeholder(params, point.withinMeters);
     return `${quotedCol}.STDistance(${ref}) < ${wm}`;
@@ -162,7 +165,7 @@ export const MssqlDialect: Dialect = {
     const srid = field.geo?.srid ?? 4326;
     const wkt = `POINT(${point.lng} ${point.lat})`;
     const pp = this.placeholder(params, wkt);
-    return `${quotedCol}.STDistance(geography::STGeomFromText(${pp}, ${srid}))`;
+    return `${quotedCol}.STDistance(${mssqlGeoType(srid)}::STGeomFromText(${pp}, ${srid}))`;
   },
 
   vectorDistanceClause(quotedCol, field, query, params) {
@@ -196,7 +199,7 @@ export const MssqlDialect: Dialect = {
     const wkt = toGeoWKT(multiPolygon, 'lng-lat');
     const pp = this.placeholder(params, wkt);
     // SQL Server: invert STContains for "point within polygon".
-    return `geography::STGeomFromText(${pp}, ${srid}).STContains(${quotedCol}) = 1`;
+    return `${mssqlGeoType(srid)}::STGeomFromText(${pp}, ${srid}).STContains(${quotedCol}) = 1`;
   },
 };
 
@@ -222,4 +225,7 @@ export function mssqlFtsDialect(indexed: ReadonlyMap<string, ReadonlySet<string>
       return `CONTAINS(${quotedColumn}, ${ctx.placeholder(cond)})`;
     },
   };
+}
+function mssqlGeoType(srid: number): string {
+  return isGeographicSrid(srid) ? 'geography' : 'geometry';
 }

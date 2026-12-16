@@ -31,8 +31,12 @@ import { hydrate, applyRelationCounts } from './hydration';
 import { coerceInbound, stampUpdatedAt } from './coerce';
 import { vectorDistance, type VectorMetric } from './vector';
 import { haversineMeters, pointInMultiPolygon, type MultiPolygon, type Point } from './geo';
+import { isGeographicSrid } from '../shared/wkt';
 import { searchByTokens, tokensForRow } from './fts';
 import { notFound, withIdbErrors } from './errors';
+import { hasRelationNode, resolveRelationFilters } from './relation-filter';
+import { aggRef, groupAggs, type AggBucket, type AggEntry } from '../../ir/group-aggs';
+import { groupKeys, jsKeyReader } from '../../ir/group-keys';
 
 export interface IdbExecOpts extends ExecOpts {
   // Reserved for a future shared-txn story; today the executor opens
@@ -52,6 +56,7 @@ export async function executeSelect(
   return withIdbErrors(async () => {
     const schema = schemaOverride ?? getActiveSchema();
     const storeName = model.collection;
+    if (hasRelationNode(node.where)) node = { ...node, where: await resolveRelationFilters(db, schema, model, node.where) };
 
     // FTS gate — a `search` leaf restricts the id set BEFORE cursor scan.
     const searchLeaf = findLeaf(node.where, 'search');
@@ -92,7 +97,7 @@ export async function executeSelect(
         rows = rows.filter((r) => {
           const p = r[nearLeaf.field] as Point | undefined;
           if (!p) return false;
-          const d = haversineMeters({ lng, lat }, p);
+          const d = pointDistance(fieldDef as never, { lng, lat }, p);
           (r as Record<string, unknown>)._distanceMeters = d;
           return withinMeters === undefined || d <= withinMeters;
         });
@@ -137,7 +142,7 @@ export async function executeSelect(
         for (const r of rows) {
           const p = r[nearOrder.field] as Point | undefined;
           (r as Record<string, unknown>)._distanceMeters = p
-            ? haversineMeters({ lng: nt.lng!, lat: nt.lat! }, p) : Infinity;
+            ? pointDistance(model.fields[nearOrder.field] as never, { lng: nt.lng!, lat: nt.lat! }, p) : Infinity;
         }
       }
       rows.sort((a, b) => ((a as Record<string, unknown>)[key] as number) - ((b as Record<string, unknown>)[key] as number));
@@ -190,7 +195,7 @@ export async function executeSelect(
 
     // Hydrate relations declared on the SelectNode.
     if (node.hydration?.length) rows = await hydrate(db, schema, node.model, rows, node.hydration);
-    if (node.projection?.counts?.length) await applyRelationCounts(db, schema, node.model, rows, node.projection.counts);
+    if (node.projection?.counts?.length) await applyRelationCounts(db, schema, node.model, rows, node.projection.counts, node.projection.countWhere);
 
     // Apply select/omit projection.
     if (node.projection) rows = rows.map((r) => project(r, node.projection!, node.hydration));
@@ -217,6 +222,14 @@ function project(
     return out;
   }
   return row;
+}
+
+// Metres on the sphere for lon / lat systems; planar, in the system's own
+// units, for a projected SRID (3857, UTM, national grids), as the SQL
+// databases measure it.
+function pointDistance(field: { geo?: { srid?: number } } | undefined, a: Point, b: Point): number {
+  if (isGeographicSrid(field?.geo?.srid)) return haversineMeters(a, b);
+  return Math.hypot(a.lng - b.lng, a.lat - b.lat);
 }
 
 function jsCompare(a: unknown, b: unknown): number {
@@ -329,6 +342,7 @@ export async function executeCount(
   _opts: IdbExecOpts = {},
 ): Promise<number> {
   return withIdbErrors(async () => {
+    if (hasRelationNode(node.where)) node = { ...node, where: await resolveRelationFilters(db, getActiveSchema(), model, node.where) };
     if (!node.where && !node.distinct) {
       const tx = db.transaction(model.collection, 'readonly');
       return await new Promise<number>((resolve, reject) => {
@@ -417,6 +431,7 @@ export async function executeUpdate(
       // Fall through to normal update.
     }
 
+    if (hasRelationNode(node.where)) node = { ...node, where: (await resolveRelationFilters(db, getActiveSchema(), model, node.where))! };
     const matches = await executeSelect(db, {
       kind: 'select', model: node.model, where: node.where,
       cardinality: node.many ? 'many' : 'one',
@@ -433,8 +448,8 @@ export async function executeUpdate(
     // have changed them since: each is read again here and the filter
     // checked on what is stored now. Without it two concurrent
     // `updateFirst({ where: { claimedBy: null } })` calls both "claimed" the
-    // same row. (A relation filter is not re-checked; it cannot be
-    // evaluated on the row alone.)
+    // same row. (A relation filter was resolved to a key list above, so the
+    // re-check covers it as it stood when the update began.)
     const pk = primaryKeyField(model);
     let still: ((r: Record<string, unknown>) => boolean) | null = null;
     try { still = compilePredicate(node.where) as (r: Record<string, unknown>) => boolean; } catch { still = null; }
@@ -543,64 +558,108 @@ export async function executeGroupBy(
   _opts: IdbExecOpts = {},
 ): Promise<any[]> {
   return withIdbErrors(async () => {
+    const schema = getActiveSchema();
+    if (hasRelationNode(node.where)) node = { ...node, where: await resolveRelationFilters(db, schema, model, node.where) };
     const plan = planSelect(model, node.where);
     const rows = await cursorScan(db, { storeName: model.collection, plan });
+    const keys = groupKeys(node).map((k) => ({ as: k.as, read: jsKeyReader(k) }));
 
     const groups = new Map<string, { keys: Record<string, unknown>; rows: Record<string, unknown>[] }>();
     for (const r of rows) {
       const key: Record<string, unknown> = {};
-      for (const f of node.by) key[f] = r[f];
-      const k = JSON.stringify(node.by.map((f) => r[f] ?? null));
-      const g = groups.get(k) ?? { keys: key, rows: [] };
+      for (const k of keys) key[k.as] = k.read(r);
+      const id = JSON.stringify(keys.map((k) => key[k.as] ?? null));
+      const g = groups.get(id) ?? { keys: key, rows: [] };
       g.rows.push(r);
-      groups.set(k, g);
+      groups.set(id, g);
     }
 
-    const out: Record<string, unknown>[] = [];
+    // One predicate per conditional aggregate, relation filters resolved.
+    const preds = new Map<WhereTree, (r: Record<string, unknown>) => boolean>();
+    const predFor = async (w: WhereTree) => {
+      if (!preds.has(w)) preds.set(w, compilePredicate(await resolveRelationFilters(db, schema, model, w)));
+    };
+    const entries = groupAggs(node);
+    const refs: AggEntry[] = [];
+    for (const [bucket, inner] of Object.entries(node.having ?? {})) {
+      for (const name of Object.keys(inner as object)) refs.push(aggRef(node, bucket as AggBucket, name));
+    }
+    for (const o of node.orderBy ?? []) if (o.agg) refs.push(aggRef(node, o.agg.bucket, o.agg.field));
+    for (const e of [...entries, ...refs]) if (e.where) await predFor(e.where);
+    const value = (g: Record<string, unknown>[], e: AggEntry) => jsAggregate(e.where ? g.filter(preds.get(e.where)!) : g, e);
+
+    let out: Array<{ row: Record<string, unknown>; rows: Record<string, unknown>[] }> = [];
     for (const g of groups.values()) {
-      const bucket: Record<string, unknown> = { ...g.keys };
-      if (node._count) {
-        const c: Record<string, number> = {};
-        if (node._count._all) c._all = g.rows.length;
-        for (const [f, want] of Object.entries(node._count)) {
-          if (f === '_all' || !want) continue;
-          c[f] = g.rows.filter((r) => r[f] != null).length;
-        }
-        bucket._count = c;
+      const row: Record<string, unknown> = { ...g.keys };
+      for (const e of entries) {
+        const b = (row[e.bucket] ??= {}) as Record<string, unknown>;
+        b[e.alias] = value(g.rows, e);
       }
-      if (node._sum) bucket._sum = mapAgg(g.rows, node._sum, (nums) => nums.reduce((a, b) => a + b, 0));
-      if (node._avg) bucket._avg = mapAgg(g.rows, node._avg, (nums) => nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0);
-      if (node._min) bucket._min = mapAgg(g.rows, node._min, (nums) => nums.length ? Math.min(...nums) : null);
-      if (node._max) bucket._max = mapAgg(g.rows, node._max, (nums) => nums.length ? Math.max(...nums) : null);
-      out.push(bucket);
+      out.push({ row, rows: g.rows });
+    }
+
+    if (node.having) {
+      out = out.filter(({ rows: g }) => Object.entries(node.having!).every(([bucket, inner]) =>
+        Object.entries(inner as Record<string, Record<string, unknown>>).every(([name, ops]) =>
+          havingHolds(value(g, aggRef(node, bucket as AggBucket, name)), ops))));
     }
 
     if (node.orderBy && node.orderBy.length) {
+      const sortKey = (x: { row: Record<string, unknown>; rows: Record<string, unknown>[] }, o: NonNullable<GroupByNode['orderBy']>[number]) =>
+        o.agg ? value(x.rows, aggRef(node, o.agg.bucket, o.agg.field)) : x.row[o.field];
       out.sort((a, b) => {
         for (const o of node.orderBy!) {
-          const av = a[o.field], bv = b[o.field];
-          const c = jsCompare(av, bv);
+          const c = jsCompare(sortKey(a, o), sortKey(b, o));
           if (c !== 0) return o.direction === 'desc' ? -c : c;
         }
         return 0;
       });
     }
-    if (node.offset) out.splice(0, node.offset);
-    if (node.limit !== undefined) out.length = Math.min(out.length, node.limit);
-    return out;
+    let result = out.map((x) => x.row);
+    if (node.offset) result = result.slice(node.offset);
+    if (node.limit !== undefined) result = result.slice(0, node.limit);
+    return result;
   });
 }
 
-function mapAgg(
-  rows: Record<string, unknown>[],
-  fields: Record<string, boolean>,
-  fn: (nums: number[]) => number | null,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [f, want] of Object.entries(fields)) {
-    if (!want) continue;
-    const nums = rows.map((r) => r[f]).filter((v) => typeof v === 'number') as number[];
-    out[f] = fn(nums);
+// Same answers as SQL: COUNT skips nulls, SUM / AVG / MIN / MAX over no
+// values is null (it was 0 here for sum and avg), MIN / MAX compare dates and
+// text too, not only numbers.
+function jsAggregate(rows: Record<string, unknown>[], e: AggEntry): unknown {
+  if (e.bucket === '_count') {
+    if (e.field === '_all') return rows.length;
+    const vals = rows.map((r) => r[e.field]).filter((v) => v != null);
+    return e.distinct ? new Set(vals.map((v) => (v instanceof Date ? `d${v.getTime()}` : JSON.stringify(v)))).size : vals.length;
   }
-  return out;
+  const vals = rows.map((r) => r[e.field]).filter((v) => v != null);
+  if (e.bucket === '_min' || e.bucket === '_max') {
+    if (!vals.length) return null;
+    return vals.reduce((a, b) => (jsCompare(b, a) * (e.bucket === '_min' ? -1 : 1) > 0 ? b : a));
+  }
+  const nums = vals.filter((v): v is number => typeof v === 'number');
+  if (!nums.length) return null;
+  const sum = nums.reduce((a, b) => a + b, 0);
+  return e.bucket === '_sum' ? sum : sum / nums.length;
+}
+
+function havingHolds(v: unknown, ops: Record<string, unknown>): boolean {
+  for (const [op, x] of Object.entries(ops)) {
+    if (x === undefined) continue;
+    if (op === 'in' || op === 'notIn') {
+      const hit = v != null && (x as unknown[]).some((y) => jsCompare(v, y) === 0);
+      if (op === 'in' ? !hit : (v == null || hit)) return false;
+      continue;
+    }
+    if (x === null) {
+      if (op === 'equals' && v != null) return false;
+      if (op === 'not' && v == null) return false;
+      continue;
+    }
+    if (v == null) return false;
+    const c = jsCompare(v, x);
+    const ok = op === 'equals' ? c === 0 : op === 'not' ? c !== 0 : op === 'gt' ? c > 0
+      : op === 'gte' ? c >= 0 : op === 'lt' ? c < 0 : op === 'lte' ? c <= 0 : false;
+    if (!ok) return false;
+  }
+  return true;
 }

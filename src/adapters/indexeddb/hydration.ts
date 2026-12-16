@@ -22,6 +22,8 @@ import { primaryKeyField } from './planner';
 import { cursorScanIds } from './cursor-scan';
 import { softDeleteField } from '../../ir/build/soft-delete';
 import { compilePredicate } from './predicate';
+import { resolveRelationFilters } from './relation-filter';
+import { unknownTargetError } from '../../ir/build/where';
 import type { WhereTree } from '../../ir/types';
 
 export async function hydrate(
@@ -43,7 +45,7 @@ export async function hydrate(
     // attaches to a relation sub-select would have been ignored with it.
     // There is no predicate to push down here, so it is evaluated in JS with
     // the same compiler the top-level residual filter uses.
-    const keep = compilePredicate((rel.nested as { where?: WhereTree } | undefined)?.where);
+    const keep = compilePredicate(await resolveRelationFilters(db, schema, targetModel, (rel.nested as { where?: WhereTree } | undefined)?.where));
 
     if (rel.kind === 'many') {
       const parentKeys = uniqueKeys(parents.map((p) => p[rel.refs]));
@@ -88,6 +90,7 @@ export async function applyRelationCounts(
   parentModelKey: string,
   parents: Record<string, unknown>[],
   counts: string[] | undefined,
+  countWhere?: Record<string, WhereTree>,
 ): Promise<void> {
   if (!counts || counts.length === 0 || parents.length === 0) return;
   const parentModel = schema[parentModelKey] as unknown as ModelDef<any>;
@@ -99,22 +102,17 @@ export async function applyRelationCounts(
 
   for (const relName of counts) {
     const rel = rels[relName];
-    if (!rel) {
-      for (const p of parents) (p._count as Record<string, number>)[relName] = 0;
-      continue;
-    }
+    if (!rel) throw new Error(`[forge] _count: '${parentModel.collection}' has no relation '${relName}'.`);
     const targetModel = schema[rel.target] as unknown as ModelDef<any> | undefined;
-    if (!targetModel) {
-      for (const p of parents) (p._count as Record<string, number>)[relName] = 0;
-      continue;
-    }
+    if (!targetModel) throw unknownTargetError(parentModel, relName, rel.target);
     const parentKeys = uniqueKeys(parents.map((p) => p[rel.refs]));
     const fetched = await getByIndex(db, targetModel.collection, rel.on, parentKeys);
     // Soft-deleted children are excluded so `_count` agrees with the rows
     // `include` hands back. IDB has no predicate to push down, so the filter
     // is applied here on the fetched rows.
     const sd = softDeleteField(targetModel);
-    const rows = sd ? fetched.filter((r) => (r as Record<string, unknown>)[sd] == null) : fetched;
+    const keep = compilePredicate(await resolveRelationFilters(db, schema, targetModel, countWhere?.[relName]));
+    const rows = fetched.filter((r) => (!sd || (r as Record<string, unknown>)[sd] == null) && keep(r));
     const byFk = new Map<string, number>();
     for (const r of rows) {
       const k = String(r[rel.on]);

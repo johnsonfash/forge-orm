@@ -160,7 +160,7 @@ export class IndexeddbAdapter implements Adapter {
     const modelKey = keyForModel(schema, model) ?? '';
     if (!modelKey) return;
     if (node.hydration?.length) await hydrate(this.db, schema, modelKey, rows, node.hydration);
-    if (node.projection?.counts?.length) await applyRelationCounts(this.db, schema, modelKey, rows, node.projection.counts);
+    if (node.projection?.counts?.length) await applyRelationCounts(this.db, schema, modelKey, rows, node.projection.counts, node.projection.countWhere);
   }
 
   // IDB txns auto-commit on task idle — a shared IDBTransaction can't span

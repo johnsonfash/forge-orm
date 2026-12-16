@@ -261,6 +261,9 @@ export interface ProjectionPlan {
   omit?: string[];
   // Relation names to count without fetching rows (`_count: { posts: true }`).
   counts: string[];
+  // `_count: { select: { posts: { where } } }`: the filter for a counted
+  // relation, applied on top of its soft-delete scope.
+  countWhere?: Record<string, WhereTree>;
   // True if caller used `select` (only listed fields). False if caller used
   // `include` (all scalars + listed relations) or neither (all scalars).
   exclusive: boolean;

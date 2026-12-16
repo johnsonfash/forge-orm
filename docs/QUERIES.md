@@ -309,8 +309,12 @@ comparison the column path uses.
 ### `near` (geo) and `near` (vector)
 
 `near` switches behaviour based on the field's declared kind. On a
-`f.geoPoint()` field the value is `{ lng, lat, withinMeters? }`; on a
-`f.vector(N)` field the value is `{ vector: number[], withinDistance? }`.
+`f.geoPoint()` field the value is `{ lng, lat, withinMeters }`; on a
+`f.vector(N)` field the value is `{ vector: number[], withinDistance }`.
+The radius is required: without it the filter would match every row (it
+did, until it started throwing). For nearest-first with no radius, sort
+with `orderBy: { col: { nearTo } }` instead. SQLite cannot compute a vector
+distance (vectors are JSON text there) and refuses a vector `near`.
 See [Geo](./GEO.md) and [Vector](./VECTOR.md) for the per-dialect
 emit (PostGIS `ST_DWithin`, MySQL `ST_Distance_Sphere`, SpatiaLite
 `Distance`, pgvector `<=>`, sqlite-vec, Mongo `$near` / `$vectorSearch`).
@@ -695,10 +699,12 @@ orderBy: { _count: { comments: 'desc' } }
 orderBy: { author: { name: 'asc' } }
 ```
 
-These two forms are documented at the README surface but are **not**
-yet wired through `buildOrderBy` in the IR — the compiler silently
-drops them. Track the gap and use an explicit aggregate + sort
-through `groupBy` or `$queryRaw` until that lands.
+Neither is supported, and both **throw** (they used to be dropped
+silently, so the rows came back in no particular order). Sort by a
+column on the model itself, or compute the value with `groupBy` and
+sort that (`orderBy: { _count: { _all: 'desc' } }` works on `groupBy`).
+Directions are `'asc'` / `'desc'` (upper case is accepted); anything
+else throws.
 
 ### Geo and vector `nearTo`
 
@@ -1023,14 +1029,14 @@ HAVING SUM("total") > $2
 ORDER BY SUM("total") DESC;
 ```
 
-`having` accepts the same operator vocabulary as `where` (`equals`,
-`not`, `lt`, `lte`, `gt`, `gte`) but the field key is an aggregate
-shape — `_count: { _all }` or `_count: { col }`, `_avg: { col }`,
-`_sum: { col }`, `_min: { col }`, `_max: { col }`. The column (or
-`_all`) is always a level of its own: `having: { _count: { gt: 0 } }`
-names no column, so nothing matches and the whole clause is dropped
-without a word — the query then returns every group and the filter
-you thought you wrote never ran.
+`having` takes `equals`, `not`, `lt`, `lte`, `gt`, `gte`, `in` and
+`notIn`, keyed by an aggregate shape — `_count: { _all }` or
+`_count: { col }`, `_avg: { col }`, `_sum: { col }`, `_min: { col }`,
+`_max: { col }` (or the field-first form `{ col: { _sum: { … } } }`).
+The aggregate does not have to be selected too. An unknown operator,
+bucket or column **throws**: `having: { _count: { gt: 0 } }` names no
+column, and it used to be dropped without a word, returning every
+group.
 
 Multi-column group keys:
 

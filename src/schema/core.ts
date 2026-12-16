@@ -294,6 +294,13 @@ export const f = {
     const fld = dims === 3
       ? make<{ lng: number; lat: number; alt: number }, 'geoPoint'>('geoPoint')
       : make<{ lng: number; lat: number }, 'geoPoint'>('geoPoint');
+    if (opts.fallback && opts.srid != null && !(opts.srid >= 4000 && opts.srid <= 4999)) {
+      // The fallback measures great-circle distance on lng / lat degrees.
+      throw new Error(
+        `[forge] f.geoPoint({ fallback: true, srid: ${opts.srid} }): the fallback stores lng / lat and measures ` +
+        `distance on the sphere, so it only works with a longitude / latitude system (like 4326).`,
+      );
+    }
     fld.def.geo = {
       srid: opts.srid ?? 4326,
       fallback: !!opts.fallback,

@@ -10,7 +10,7 @@
 
 import type { FieldDef } from '../../schema/types';
 import type { Dialect } from '../postgres/dialect';
-import { toGeoWKT } from '../shared/wkt';
+import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
 import { jsonPathSpec } from '../json-path-spec';
 
 export const DuckdbDialect: Dialect = {
@@ -140,19 +140,22 @@ export const DuckdbDialect: Dialect = {
     return this.placeholder(params, value);
   },
 
-  geoNearClause(quotedCol, _field, point, params) {
+  geoNearClause(quotedCol, field, point, params) {
     const lngP = this.placeholder(params, point.lng);
     const latP = this.placeholder(params, point.lat);
     if (point.withinMeters === undefined) return 'TRUE';
     const wm = this.placeholder(params, point.withinMeters);
-    // DuckDB spatial ext: ST_Distance_Sphere returns meters.
-    return `ST_Distance_Sphere(${quotedCol}, ST_Point(${lngP}, ${latP})) < ${wm}`;
+    // DuckDB spatial ext: ST_Distance_Sphere returns meters for lon/lat; a
+    // projected system is planar, in its own units.
+    const fn = isGeographicSrid(field.geo?.srid) ? 'ST_Distance_Sphere' : 'ST_Distance';
+    return `${fn}(${quotedCol}, ST_Point(${lngP}, ${latP})) < ${wm}`;
   },
 
-  geoDistanceExpr(quotedCol, _field, point, params) {
+  geoDistanceExpr(quotedCol, field, point, params) {
     const lngP = this.placeholder(params, point.lng);
     const latP = this.placeholder(params, point.lat);
-    return `ST_Distance_Sphere(${quotedCol}, ST_Point(${lngP}, ${latP}))`;
+    const fn = isGeographicSrid(field.geo?.srid) ? 'ST_Distance_Sphere' : 'ST_Distance';
+    return `${fn}(${quotedCol}, ST_Point(${lngP}, ${latP}))`;
   },
 
   vectorDistanceClause(quotedCol, field, query, params) {

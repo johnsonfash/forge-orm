@@ -65,6 +65,15 @@ function exactQueryable(target: any): MysqlQueryable {
   };
 }
 
+// A connection whose ROLLBACK failed may still hold the open transaction (and
+// its locks) or a dead socket; back in the pool, the next caller would run
+// inside it. Both mysql2 and mariadb pool connections can be destroyed, which
+// takes them out of the pool.
+function releaseOrDestroy(conn: any, broken: boolean): void {
+  if (broken && typeof conn.destroy === 'function') { conn.destroy(); return; }
+  if (typeof conn.release === 'function') conn.release();
+}
+
 export function mysql2Driver(pool: any): MysqlDriver {
   guardMysql2Pool(pool);
   return {
@@ -72,16 +81,17 @@ export function mysql2Driver(pool: any): MysqlDriver {
     ...exactQueryable(pool),
     transaction: async (fn) => {
       const conn = await pool.getConnection();
+      let broken = false;
       try {
         await conn.query('START TRANSACTION');
         const result = await fn(exactQueryable(conn));
         await conn.query('COMMIT');
         return result;
       } catch (err) {
-        try { await conn.query('ROLLBACK'); } catch { /* swallow */ }
+        try { await conn.query('ROLLBACK'); } catch { broken = true; }
         throw err;
       } finally {
-        if (typeof conn.release === 'function') conn.release();
+        releaseOrDestroy(conn, broken);
       }
     },
     stream: async function* (sql, params) {
@@ -151,16 +161,17 @@ export function mariadbDriver(pool: any): MysqlDriver {
     execute: async (sql, params) => writeTuple(await pool.query(sql, params)),
     transaction: async (fn) => {
       const conn = await pool.getConnection();
+      let broken = false;
       try {
         await conn.beginTransaction();
         const result = await fn(sess(conn));
         await conn.commit();
         return result;
       } catch (err) {
-        try { await conn.rollback(); } catch { /* swallow */ }
+        try { await conn.rollback(); } catch { broken = true; }
         throw err;
       } finally {
-        if (typeof conn.release === 'function') conn.release();
+        releaseOrDestroy(conn, broken);
       }
     },
     reserve: async () => {

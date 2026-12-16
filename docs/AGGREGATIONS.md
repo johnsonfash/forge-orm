@@ -148,27 +148,23 @@ query collapses past a few thousand parents. See
 Since 2.19.0 the count excludes soft-deleted children, so it agrees with
 what `include` returns for the same relation.
 
-**A `where` nested inside `_count` is silently ignored:**
+**A `where` nested inside `_count` filters the count** (since the
+release after 2.31.0; before that it was silently ignored and every row
+was counted):
 
 ```ts
-// Counts EVERY post, not just the published ones — the filter is dropped.
+// Published posts per user.
 await db.user.findMany({
   include: { _count: { select: { posts: { where: { status: 'PUBLISHED' } } } } },
 });
 ```
 
-The IR carries relation counts as bare relation names, so nested
-arguments are discarded at build time. This page previously documented
-the filtered form as working; it does not. Use a `groupBy` over the
-children with the filter and join in memory:
-
-```ts
-const published = await db.post.groupBy({
-  by: ['author_id'],
-  where: { author_id: { in: userIds }, status: 'PUBLISHED' },
-  _count: { _all: true },
-});
-```
+The filter is any `where` on the child model, relation filters
+included. SQL adds it to the correlated `COUNT(*)` subquery; MongoDB to
+the `$match` before its `$group`; IndexedDB applies it to the fetched
+children. `include: { _count: true }` counts every to-many relation.
+Anything else under `_count` (an unknown relation, `{ take }`, a
+missing `select`) throws instead of being dropped.
 
 ### `count` accepts `take` / `skip` / `cursor`
 
@@ -270,11 +266,15 @@ having: { total: { _sum: { gte: 120 } } }
 having: { _sum: { total: { gte: 120 } } }
 ```
 
-The vocabulary is the same six comparison operators that `where`
-exposes: `equals`, `not`, `lt`, `lte`, `gt`, `gte`. Anything richer
-(`in`, `contains`, `between`) is not honoured — the IR builder silently
-drops unrecognised ops. Use `$queryRaw` for richer HAVING predicates
-(`HAVING SUM("total") BETWEEN $1 AND $2`).
+The operators are `equals`, `not`, `lt`, `lte`, `gt`, `gte`, `in` and
+`notIn`. Anything else (`contains`, a typo like `gtt`), an unknown
+bucket or a column the model does not have **throws**; they used to be
+dropped silently, which returned every group. A range is two operators
+on one aggregate: `{ _sum: { total: { gte: 100, lt: 500 } } }`.
+
+The aggregate in a `having` does not need to be selected as well. (On
+MongoDB it used to: a `$match` on an accumulator the `$group` never
+computed kept no group at all.)
 
 ### Per-dialect emit
 

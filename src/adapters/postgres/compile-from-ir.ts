@@ -19,6 +19,7 @@ import { schema } from '../../schema';
 import { PostgresDialect, type Dialect } from './dialect';
 import { multiPolygonBbox } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
+import { unknownTargetError } from '../../ir/build/where';
 import { hasFallbackGeo } from '../shared/haversine';
 
 // `a = b` between a parent and a child column. A text link to a uuid key
@@ -30,11 +31,17 @@ import { hasFallbackGeo } from '../shared/haversine';
 // dialects without a uuid type, compare raw.
 function joinEq(d: Dialect, lhs: string, lf: FieldDef | undefined, rhs: string, rf: FieldDef | undefined): string {
   if (d.name !== 'postgres' && d.name !== 'duckdb') return `${lhs} = ${rhs}`;
-  const isUuid = (f: FieldDef | undefined) => f != null && d.columnType(f).toLowerCase() === 'uuid';
-  const lu = isUuid(lf), ru = isUuid(rf);
+  const lu = isUuidCol(d, lf), ru = isUuidCol(d, rf);
   if (lu === ru) return `${lhs} = ${rhs}`;
-  const asText = (e: string) => (d.name === 'postgres' ? `${e}::text` : `CAST(${e} AS VARCHAR)`);
-  return lu ? `${asText(lhs)} = ${rhs}` : `${lhs} = ${asText(rhs)}`;
+  return lu ? `${uuidAsText(d, lhs)} = ${rhs}` : `${lhs} = ${uuidAsText(d, rhs)}`;
+}
+
+function isUuidCol(d: Dialect, f: FieldDef | undefined): boolean {
+  return (d.name === 'postgres' || d.name === 'duckdb') && f != null && d.columnType(f).toLowerCase() === 'uuid';
+}
+
+function uuidAsText(d: Dialect, e: string): string {
+  return d.name === 'postgres' ? `${e}::text` : `CAST(${e} AS VARCHAR)`;
 }
 
 // Hard rules:
@@ -140,11 +147,11 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
       // `mode: 'insensitive'` on equals (it used to be ignored). `=` on both
       // sides lowered, not a wildcard-free LIKE: an index on LOWER(col)
       // serves it, and it is what a hand-written query says.
-      if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${col}) = LOWER(${ph(leaf.value)})`;
+      if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${textCol(ctx, leaf.field, col)}) = LOWER(${ph(leaf.value)})`;
       return `${col} = ${ph(leaf.value)}`;
     case 'ne':
       if (leaf.value === null) return `${col} IS NOT NULL`;
-      if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${col}) <> LOWER(${ph(leaf.value)})`;
+      if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${textCol(ctx, leaf.field, col)}) <> LOWER(${ph(leaf.value)})`;
       return `${col} <> ${ph(leaf.value)}`;
     /*
      * A `null` INSIDE THE LIST IS A MEMBER, NOT A COMPARISON.
@@ -176,7 +183,7 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
     case 'in': {
       const arr = leaf.value as unknown[];
       if (leaf.caseInsensitive && arr.length && arr.every((v) => typeof v === 'string')) {
-        return `LOWER(${col}) IN (${arr.map((v) => `LOWER(${ph(v)})`).join(', ')})`;
+        return `LOWER(${textCol(ctx, leaf.field, col)}) IN (${arr.map((v) => `LOWER(${ph(v)})`).join(', ')})`;
       }
       // `in: []` matches nothing. Emitting `IN ()` would be a syntax error and
       // a bare `FALSE` is not valid T-SQL, so the literal comes from the dialect.
@@ -407,6 +414,9 @@ function haversineBboxPrefilter(
 
 function likeOp(ctx: CompileCtx, col: string, pattern: string, ci: boolean, field?: string): string {
   const ph = ctx.d.placeholder(ctx.params, pattern);
+  // Postgres and DuckDB have no LIKE for a uuid column ("operator does not
+  // exist: uuid ~~ unknown"); match its text form.
+  if (field != null && isUuidCol(ctx.d, ctx.model.fields[field])) col = uuidAsText(ctx.d, col);
   // ILIKE is Postgres-only; every other dialect gets its own form.
   const sql = ci ? ctx.d.caseInsensitiveLike(col, ph, field != null && hasInvertedIndex(ctx.model, field)) : `${col} LIKE ${ph}`;
   // escapeForLike() uses a backslash. Postgres and MySQL take that as the
@@ -440,11 +450,11 @@ function compileRelationFilter(
 ): string {
   const relations = ctx.model.relations();
   const rel = relations[tree.relation];
-  if (!rel) return ctx.d.trueLiteral;
+  if (!rel) throw new Error(`[forge] '${ctx.model.collection}' has no relation '${tree.relation}' to filter on.`);
   const targetModel =
     ctx.schemaOverride?.[rel.target] ??
     ((schema as any)[rel.target] as ModelDef<any> | undefined);
-  if (!targetModel) return ctx.d.trueLiteral;
+  if (!targetModel) throw unknownTargetError(ctx.model, tree.relation, rel.target);
 
   // Unique alias for this subquery — `t1`, `t2`, ... — so nested EXISTS
   // don't shadow each other.
@@ -518,23 +528,23 @@ function compileRelationFilter(
 // parent's own SELECT: one round trip instead of one grouped query per
 // relation. Soft-deleted children are excluded so the count agrees with what
 // `include` hands back.
-function compileRelationCountCols(ctx: CompileCtx, counts: string[] | undefined): string {
-  return relationCountExprs(ctx, counts)
+function compileRelationCountCols(ctx: CompileCtx, counts: string[] | undefined, countWhere?: Record<string, WhereTree>): string {
+  return relationCountExprs(ctx, counts, countWhere)
     .map(([key, expr]) => `${expr} AS ${ctx.d.quoteIdent(key)}`)
     .join(', ');
 }
 
 // `[alias, (SELECT COUNT(*) …)]` per counted relation.
-function relationCountExprs(ctx: CompileCtx, counts: string[] | undefined): Array<[string, string]> {
+function relationCountExprs(ctx: CompileCtx, counts: string[] | undefined, countWhere?: Record<string, WhereTree>): Array<[string, string]> {
   if (!counts?.length) return [];
   const relations = ctx.model.relations();
   const out: Array<[string, string]> = [];
   for (const relName of counts) {
     const rel = relations[relName];
-    if (!rel) continue;
+    if (!rel) throw new Error(`[forge] _count: '${ctx.model.collection}' has no relation '${relName}'.`);
     const target =
       ctx.schemaOverride?.[rel.target] ?? ((schema as any)[rel.target] as ModelDef<any> | undefined);
-    if (!target) continue;
+    if (!target) throw unknownTargetError(ctx.model, relName, rel.target);
     ctx.aliasCount.n += 1;
     const alias = ctx.d.quoteIdent(`c${ctx.aliasCount.n}`);
     const sd = softDeleteField(target);
@@ -543,7 +553,10 @@ function relationCountExprs(ctx: CompileCtx, counts: string[] | undefined): Arra
         `${alias}.${ctx.d.quoteIdent(rel.on)}`, target.fields[rel.on],
         `${ctx.table}.${ctx.d.quoteIdent(rel.refs)}`, ctx.model.fields[rel.refs]) +
       (sd ? ` AND ${alias}.${ctx.d.quoteIdent(sd)} IS NULL` : '');
-    out.push([COUNT_ALIAS_PREFIX + relName, `(SELECT COUNT(*) FROM ${ctx.d.quoteIdent(target.collection)} ${alias} WHERE ${where})`]);
+    const filter = countWhere?.[relName]
+      ? compileWhereNode({ d: ctx.d, model: target, table: alias, params: ctx.params, aliasCount: ctx.aliasCount, schemaOverride: ctx.schemaOverride }, countWhere[relName])
+      : '';
+    out.push([COUNT_ALIAS_PREFIX + relName, `(SELECT COUNT(*) FROM ${ctx.d.quoteIdent(target.collection)} ${alias} WHERE ${where}${filter ? ` AND ${filter}` : ''})`]);
   }
   return out;
 }
@@ -607,7 +620,7 @@ function compileMysqlJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
   const sub: CompileCtx = { ...ctx, model: target, table: alias };
 
   const pairs: Array<[string, string]> = selectedFields(target, n.projection).map((f) => [f, `${alias}.${d.quoteIdent(f)}`]);
-  pairs.push(...relationCountExprs(sub, n.projection?.counts));
+  pairs.push(...relationCountExprs(sub, n.projection?.counts, n.projection?.countWhere));
   for (const h of n.hydration ?? []) pairs.push([JSON_REL_ALIAS_PREFIX + h.name, compileMysqlJsonRelation(sub, h)]);
 
   const owning = rel.kind === 'one' && ctx.model.fields[rel.on] != null;
@@ -819,7 +832,7 @@ function compileJsonRelation(ctx: CompileCtx, rel: RelationPlan): string {
   const sub: CompileCtx = { ...ctx, model: target, table: alias };
 
   const parts = selectedFields(target, n.projection).map((f) => jsonColumnExpr(d, alias, f, target.fields[f] as FieldDef));
-  const counts = compileRelationCountCols(sub, n.projection?.counts);
+  const counts = compileRelationCountCols(sub, n.projection?.counts, n.projection?.countWhere);
   if (counts) parts.push(counts);
   const nestedRels = compileJsonRelationCols(sub, n.hydration);
   if (nestedRels) parts.push(nestedRels);
@@ -992,7 +1005,7 @@ export function compileSelect(
   };
 
   let cols = compileProjectionCols(dialect, table, m, node.projection);
-  const counts = compileRelationCountCols(ctx, node.projection?.counts);
+  const counts = compileRelationCountCols(ctx, node.projection?.counts, node.projection?.countWhere);
   if (counts) cols = `${cols}, ${counts}`;
   const rels = compileJsonRelationCols(ctx, node.hydration);
   if (rels) cols = `${cols}, ${rels}`;
@@ -1571,21 +1584,28 @@ export function compileGroupBy(
   const where = compileWhere(ctx, node.where);
   const groupByClause = node.by.length ? `GROUP BY ${byCols.join(', ')}` : '';
 
-  // having: Prisma's nested aggregation filter. We compile a small subset —
-  // `{ _count: { id: { gt: 5 } } }` — to `HAVING COUNT(id) > $n`. Unsupported
-  // shapes are silently ignored (returning `''`).
+  // having: `{ _count: { id: { gt: 5 } } }` → `HAVING COUNT(id) > $n`. The IR
+  // builder has already refused buckets, columns and operators it does not
+  // know, so nothing here is skipped.
   const havingParts: string[] = [];
   if (node.having && typeof node.having === 'object') {
     for (const [bucket, inner] of Object.entries(node.having)) {
       const fnName = (({ _count: 'COUNT', _avg: 'AVG', _sum: 'SUM', _min: 'MIN', _max: 'MAX' }) as Record<string, string>)[bucket];
-      if (!fnName || !inner || typeof inner !== 'object') continue;
+      if (!fnName) throw new Error(`[forge] having: unknown aggregate '${bucket}'.`);
       for (const [field, opObj] of Object.entries(inner as any)) {
-        if (!opObj || typeof opObj !== 'object') continue;
         const colExpr = field === '_all' ? '*' : `${table}.${dialect.quoteIdent(field)}`;
+        const agg = `${fnName}(${colExpr})`;
         for (const [op, val] of Object.entries(opObj as Record<string, any>)) {
+          if (op === 'in' || op === 'notIn') {
+            const arr = val as unknown[];
+            if (!arr.length) { havingParts.push(op === 'in' ? dialect.falseLiteral : dialect.trueLiteral); continue; }
+            havingParts.push(`${agg} ${op === 'in' ? 'IN' : 'NOT IN'} (${arr.map((v) => dialect.placeholder(params, v)).join(', ')})`);
+            continue;
+          }
           const cmp = (({ gt: '>', gte: '>=', lt: '<', lte: '<=', equals: '=', not: '<>' }) as Record<string, string>)[op];
-          if (!cmp) continue;
-          havingParts.push(`${fnName}(${colExpr}) ${cmp} ${dialect.placeholder(params, val)}`);
+          if (!cmp) throw new Error(`[forge] having: unknown operator '${op}'.`);
+          if (val === null) { havingParts.push(`${agg} IS ${op === 'not' ? 'NOT ' : ''}NULL`); continue; }
+          havingParts.push(`${agg} ${cmp} ${dialect.placeholder(params, val)}`);
         }
       }
     }
@@ -1624,4 +1644,9 @@ export function compileGroupBy(
   ].filter(Boolean).join(' ');
 
   return { kind: 'sql', dialect: dialect.name, sql, params };
+}
+
+// A uuid column has no LOWER() on Postgres / DuckDB; compare its text.
+function textCol(ctx: CompileCtx, field: string, col: string): string {
+  return isUuidCol(ctx.d, ctx.model.fields[field]) ? uuidAsText(ctx.d, col) : col;
 }

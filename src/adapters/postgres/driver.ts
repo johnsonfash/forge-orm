@@ -78,6 +78,17 @@ export async function* cursorBatches(
   }
 }
 
+// A connection whose ROLLBACK failed is in an unknown state: still inside the
+// aborted transaction, or with a dead socket. Released normally it went back
+// into the pool and the next caller's queries failed ("current transaction is
+// aborted") or ran inside someone else's transaction. Released WITH an error,
+// node-postgres destroys it instead.
+async function rollbackFailed(client: any): Promise<Error | undefined> {
+  try { await client.query('ROLLBACK'); return undefined; } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
+  }
+}
+
 // ─── node-postgres (pg) — the default driver ────────────────────────────────
 export function pgDriver(pool: any): PostgresDriver {
   guardPoolErrors(pool, 'Postgres');
@@ -87,6 +98,7 @@ export function pgDriver(pool: any): PostgresDriver {
     query: async (sql, params) => norm(await pool.query(sql, params)),
     transaction: async (fn) => {
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query('BEGIN');
         const result = await fn({
@@ -98,14 +110,16 @@ export function pgDriver(pool: any): PostgresDriver {
         await client.query('COMMIT');
         return result;
       } catch (err) {
-        try { await client.query('ROLLBACK'); } catch { /* swallow */ }
+        broken = await rollbackFailed(client);
         throw err;
       } finally {
-        if (typeof client.release === 'function') client.release();
+        if (typeof client.release === 'function') client.release(broken);
       }
     },
     stream: async function* (sql, params) {
       const client = await pool.connect();
+      let broken: Error | undefined;
+      let committed = false;
       try {
         await client.query('BEGIN');
         const name = `forge_stream_${(_cursorSeq++).toString(36)}`;
@@ -118,24 +132,30 @@ export function pgDriver(pool: any): PostgresDriver {
         }
         await client.query(`CLOSE ${name}`);
         await client.query('COMMIT');
-      } catch (err) {
-        try { await client.query('ROLLBACK'); } catch { /* swallow */ }
-        throw err;
+        committed = true;
       } finally {
-        client.release();
+        // Also reached when the caller stops iterating early (`break`), with
+        // the transaction still open: it has to end before the pool gets the
+        // connection back.
+        if (!committed) broken = await rollbackFailed(client);
+        client.release(broken);
       }
     },
     streamBatches: async function* (sql, params, size) {
       const client = await pool.connect();
+      let broken: Error | undefined;
+      let committed = false;
       try {
         await client.query('BEGIN');
         yield* cursorBatches({ query: (s: string, p?: unknown[]) => client.query(s, p) }, sql, params, size);
         await client.query('COMMIT');
-      } catch (err) {
-        try { await client.query('ROLLBACK'); } catch { /* swallow */ }
-        throw err;
+        committed = true;
       } finally {
-        client.release();
+        // Also reached when the caller stops iterating early (`break`), with
+        // the transaction still open: it has to end before the pool gets the
+        // connection back.
+        if (!committed) broken = await rollbackFailed(client);
+        client.release(broken);
       }
     },
     reserve: async () => {

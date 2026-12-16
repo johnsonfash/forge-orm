@@ -15,8 +15,9 @@ import type { MongoArtifact } from '../../compile';
 import { schema } from '../../schema';
 import type { ModelDef } from '../../schema/types';
 import { appKeyToDbKey, coerceFieldValue, getFieldDef, joinKeyExpr } from './coerce';
-import { toGeoJson } from '../shared/wkt';
+import { assertMongoGeoSrid, toGeoJson } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
+import { unknownTargetError } from '../../ir/build/where';
 import { itemFilter } from '../../ir/list-items';
 
 // Mongo IR consumer — takes adapter-agnostic IR nodes and emits the exact
@@ -105,9 +106,9 @@ function compileRelationLookup(
   lk: LookupCtx,
 ): Record<string, any> {
   const rel = model.relations()[tree.relation];
-  if (!rel) return {};
+  if (!rel) throw new Error(`[forge] '${model.collection}' has no relation '${tree.relation}' to filter on.`);
   const target = (schema as any)[rel.target] as ModelDef<any> | undefined;
-  if (!target) return {};
+  if (!target) throw unknownTargetError(model, tree.relation, rel.target);
   const owning = model.fields[rel.on] != null;
   const localField = appKeyToDbKey(owning ? rel.on : rel.refs);
   const foreignField = appKeyToDbKey(owning ? rel.refs : rel.on);
@@ -294,6 +295,7 @@ function compileLeaf(
       return out;
     }
     case 'near': {
+      assertMongoGeoSrid(getFieldDef(model, leaf.field) as never, `where.${leaf.field}.near`);
       const point = leaf.value as { lng: number; lat: number; withinMeters?: number };
       // Mongo's $near requires a 2dsphere index on the field; the schema
       // declares it via `indexes: [{ keys: { col: 1 }, method: 'spatial' }]`
@@ -308,6 +310,7 @@ function compileLeaf(
       return out;
     }
     case 'withinPolygon': {
+      assertMongoGeoSrid(getFieldDef(model, leaf.field) as never, `where.${leaf.field}.withinPolygon`);
       // IR-normalised: { multiPolygon: Polygon[] }. Legacy { polygon } also
       // accepted for forward-compat with hand-built IR nodes.
       const v = leaf.value as { multiPolygon?: Array<Array<Array<{ lng: number; lat: number }>>>; polygon?: Array<{ lng: number; lat: number }> };
@@ -810,6 +813,10 @@ export function compileGroupBy(node: GroupByNode, modelOverride?: ModelDef<any>)
   const addAgg =(bucket: '_count' | '_avg' | '_sum' | '_min' | '_max', field: string, mongoOp: string) => {
     const alias = `__agg_${bucket.slice(1)}_${field}`;
     if (field === '_all') groupStage[alias] = { $sum: 1 };
+    // `_count: { email: true }` counts the rows where it is set, as SQL's
+    // COUNT(col) does. It was `$sum: '$email'`, which adds the values up: 0
+    // for text, a total for numbers.
+    else if (bucket === '_count') groupStage[alias] = { $sum: { $cond: [{ $gt: [`$${appKeyToDbKey(field)}`, null] }, 1, 0] } };
     else groupStage[alias] = { [mongoOp]: `$${appKeyToDbKey(field)}` };
   };
   if (node._count) for (const [k, v] of Object.entries(node._count)) if (v) addAgg('_count', k, '$sum');
@@ -822,20 +829,28 @@ export function compileGroupBy(node: GroupByNode, modelOverride?: ModelDef<any>)
 
   if (node.having && typeof node.having === 'object') {
     const havingMatch: Record<string, any> = {};
+    const hidden: string[] = [];
     for (const [bucket, inner] of Object.entries(node.having)) {
-      if (!inner || typeof inner !== 'object') continue;
       for (const [field, opObj] of Object.entries(inner as any)) {
-        if (!opObj || typeof opObj !== 'object') continue;
         const alias = `__agg_${bucket.replace(/^_/, '')}_${field}`;
+        // A having on an aggregate the caller did not ask for still needs
+        // the accumulator; matching on the missing field kept no group.
+        if (!(alias in groupStage)) {
+          const op = (({ _count: '$sum', _avg: '$avg', _sum: '$sum', _min: '$min', _max: '$max' }) as Record<string, string>)[bucket];
+          addAgg(bucket as never, field, op);
+          hidden.push(alias);
+        }
         const cmp: Record<string, any> = {};
         for (const [op, val] of Object.entries(opObj as Record<string, any>)) {
-          const mongoOp = (({ gt: '$gt', gte: '$gte', lt: '$lt', lte: '$lte', equals: '$eq', not: '$ne' }) as Record<string, string>)[op];
-          if (mongoOp) cmp[mongoOp] = val;
+          const mongoOp = (({ gt: '$gt', gte: '$gte', lt: '$lt', lte: '$lte', equals: '$eq', not: '$ne', in: '$in', notIn: '$nin' }) as Record<string, string>)[op];
+          if (!mongoOp) throw new Error(`[forge] having: unknown operator '${op}'.`);
+          cmp[mongoOp] = val;
         }
         if (Object.keys(cmp).length) havingMatch[alias] = cmp;
       }
     }
     if (Object.keys(havingMatch).length) pipeline.push({ $match: havingMatch });
+    if (hidden.length) pipeline.push({ $unset: hidden });
   }
 
   if (node.orderBy?.length) {

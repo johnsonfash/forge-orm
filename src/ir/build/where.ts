@@ -141,6 +141,17 @@ function resolveColRef(model: ModelDef<any>, op: WhereOp, ref: unknown): string 
   return field;
 }
 
+// A relation whose target is not in the schema map used to compile to TRUE,
+// so `where: { author: { is: { banned: false } } }` matched every row.
+export function unknownTargetError(model: ModelDef<any>, relation: string, target: string): Error {
+  return new Error(
+    `[forge] relation '${model.collection}.${relation}' points at '${target}', ` +
+    `which is not a model in the schema passed to createDb. A filter on it cannot be ` +
+    `evaluated, and forge used to treat it as "match every row".\n` +
+    `  Use the schema key of the target model in rel.one / rel.many.`,
+  );
+}
+
 export function buildWhereTree(
   model: ModelDef<any>,
   where: any,
@@ -224,6 +235,7 @@ export function buildWhereTree(
 
     const rel = relations[key];
     if (rel && value && typeof value === 'object') {
+      if (schema && !schema[rel.target]) throw unknownTargetError(model, key, rel.target);
       const targetModel = schema?.[rel.target] ?? model;
       // A relation filter with no recognised mode pushed NO predicate and then
       // fell through, so `where: { posts: { _count: { gt: 0 } } }` — which the
@@ -300,6 +312,7 @@ export function buildWhereTree(
               `does not match the column dims ${fdef.vector.dims}.`,
             );
           }
+          requireRadius(model, key, 'withinDistance', n.withinDistance, `{ ${key}: { nearTo: [...] } }`);
           children.push({
             kind: 'leaf',
             field: key,
@@ -315,6 +328,7 @@ export function buildWhereTree(
             `[forge] where.${key}.near requires numeric { lng, lat } for geo OR { vector: [...] } for vector fields.`,
           );
         }
+        requireRadius(model, key, 'withinMeters', n.withinMeters, `{ ${key}: { nearTo: { lng, lat } } }`);
         children.push({
           kind: 'leaf',
           field: key,
@@ -415,6 +429,18 @@ export function buildWhereTree(
   if (children.length === 0) return undefined;
   if (children.length === 1) return children[0];
   return { kind: 'and', children };
+}
+
+// `near` without a radius compiled to TRUE on every SQL database and on
+// IndexedDB (and to an unbounded distance sort on MongoDB), so the filter
+// matched every row. Nearest-first is an orderBy; the filter needs a radius.
+function requireRadius(model: ModelDef<any>, key: string, name: string, v: unknown, orderHint: string): void {
+  if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return;
+  throw new Error(
+    `[forge] where.${key}.near on '${model.collection}' needs ${name} (a number ≥ 0)` +
+    (v === undefined ? '' : `, got ${JSON.stringify(v)}`) + `. Without it the filter matches every row.\n` +
+    `  For nearest-first without a limit on distance, sort instead: orderBy: ${orderHint}.`,
+  );
 }
 
 // Turn one filter object (`{ gte: 5, mode: 'insensitive', not: {...} }`) into

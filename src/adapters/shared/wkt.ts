@@ -19,6 +19,32 @@
 
 export type WktAxis = 'lng-lat' | 'lat-lng';
 
+/**
+ * Whether an SRID is longitude / latitude in degrees (WGS84 4326, NAD83 4269,
+ * ETRS89 4258, …) rather than a projected grid in metres (3857, 27700, UTM).
+ * EPSG numbers its 2D geographic systems 4000-4999. Distance on a geographic
+ * system is measured on the sphere; on a projected one it is planar, in the
+ * system's own units.
+ */
+export function isGeographicSrid(srid: number | undefined): boolean {
+  const s = srid ?? 4326;
+  return s >= 4000 && s <= 4999;
+}
+
+/**
+ * MongoDB's geo operators read GeoJSON, which is WGS84 longitude / latitude by
+ * definition; projected coordinates in metres are refused by a 2dsphere index
+ * or measured as if they were degrees.
+ */
+export function assertMongoGeoSrid(field: { geo?: { srid?: number } } | undefined, where: string): void {
+  const srid = field?.geo?.srid ?? 4326;
+  if (srid === 4326) return;
+  throw new Error(
+    `[forge:mongo] ${where}: MongoDB geo queries only work on WGS84 (SRID 4326) longitude / latitude, ` +
+    `and this geoPoint is declared with srid ${srid}. Store WGS84 coordinates, or use a SQL database for other systems.`,
+  );
+}
+
 export type Ring = Array<{ lng: number; lat: number }>;
 export type Polygon = Ring[];
 export type MultiPolygon = Polygon[];

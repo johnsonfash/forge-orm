@@ -1,6 +1,6 @@
 import type { FieldDef } from '../../schema/types';
 import type { Dialect } from '../postgres/dialect';
-import { toGeoWKT } from '../shared/wkt';
+import { isGeographicSrid, toGeoWKT } from '../shared/wkt';
 import { jsonPathSpec } from '../json-path-spec';
 
 // SQLite dialect. Mostly Postgres-compatible (double-quoted idents, ON CONFLICT
@@ -145,29 +145,29 @@ export const SqliteDialect: Dialect = {
     // SpatiaLite Distance(...) — the trailing 1 selects ellipsoidal math (meters).
     if (point.withinMeters === undefined) return 'TRUE';
     const wm = this.placeholder(params, point.withinMeters);
-    return `Distance(${quotedCol}, MakePoint(${lngP}, ${latP}, ${srid}), 1) < ${wm}`;
+    return `Distance(${quotedCol}, MakePoint(${lngP}, ${latP}, ${srid})${isGeographicSrid(srid) ? ', 1' : ''}) < ${wm}`;
   },
 
   geoDistanceExpr(quotedCol, field, point, params) {
     const srid = field.geo?.srid ?? 4326;
     const lngP = this.placeholder(params, point.lng);
     const latP = this.placeholder(params, point.lat);
-    return `Distance(${quotedCol}, MakePoint(${lngP}, ${latP}, ${srid}), 1)`;
+    return `Distance(${quotedCol}, MakePoint(${lngP}, ${latP}, ${srid})${isGeographicSrid(srid) ? ', 1' : ''})`;
   },
 
-  vectorDistanceClause(quotedCol, field, query, params) {
-    // sqlite-vec stores the index in a separate vec0 virtual table; the
-    // generic SQL path here can't traverse that. Emit a no-op TRUE and let
-    // app code use raw SQL when sqlite-vec is in play. Brute-force JSON
-    // scan is the only thing portable here.
-    void quotedCol; void field; void query; void params;
-    return 'TRUE';
+  // Vectors are JSON text here and SQLite has no array math, so there is
+  // nothing to compile a distance to. This used to return TRUE (and 0 for the
+  // sort), so a vector `near` matched every row in no particular order.
+  vectorDistanceClause() {
+    throw new Error(
+      '[forge:sqlite] vector near / nearTo is not supported on SQLite: it cannot compute a distance ' +
+      'over a JSON-stored vector. Query a sqlite-vec (vec0) table with $queryRaw, or use Postgres ' +
+      '(pgvector), MySQL 9, DuckDB, SQL Server 2025, MongoDB Atlas or IndexedDB.',
+    );
   },
 
   vectorDistanceExpr() {
-    // Same reason — return a placeholder constant; the synthetic _distance
-    // column won't be useful on SQLite without sqlite-vec wiring.
-    return '0';
+    return SqliteDialect.vectorDistanceClause!(undefined as never, undefined as never, undefined as never, undefined as never);
   },
 
   jsonNumberExpr(quotedCol, key) {

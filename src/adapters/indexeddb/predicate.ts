@@ -9,9 +9,8 @@
 // Every operator here has a matching semantic in the Prisma-shape query
 // vocabulary. The one gap: `search` and `near` / `withinPolygon` are wired
 // into separate fallback paths (fts.ts / geo.ts / vector.ts) — the executor
-// applies them AFTER cursor scanning, not through this function. WhereRelation
-// filters are a v0 gap and always match (documented; producers can post-filter
-// downstream via a follow-up `.findMany()`).
+// applies them AFTER cursor scanning, not through this function. Relation
+// filters are resolved to key lists before they get here (relation-filter.ts).
 
 import type { WhereLeaf, WhereTree } from '../../ir/types';
 
@@ -36,10 +35,9 @@ export function compilePredicate(tree: WhereTree | undefined): RowPredicate {
       return (r) => !p(r);
     }
     case 'relation':
-      // WhereRelation is a v0 gap — no cross-store join at this layer. Match
-      // everything so the residual doesn't drop rows; higher layers (or app
-      // code) can post-filter with a separate query if needed.
-      return ALWAYS_TRUE;
+      // The executor turns relation filters into key lists first
+      // (relation-filter.ts). Matching every row here is what it used to do.
+      throw new Error('[forge:indexeddb] relation filter reached the row predicate unresolved.');
   }
 }
 

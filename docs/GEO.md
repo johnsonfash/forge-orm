@@ -44,6 +44,29 @@ Pick a different SRID with `f.geoPoint({ srid: 3857 })`. Coordinates
 passed to `create` / `update` / `near` / `withinPolygon` must already
 be in the target SRID's units — forge does not auto-transform.
 
+How a non-4326 point is stored and measured (forge treats EPSG 4000-4999
+as longitude / latitude systems, everything else as projected):
+
+| | Longitude / latitude (4326, 4269, …) | Projected (3857, UTM, national grids) |
+|---|---|---|
+| Postgres | `geography` (4326) or `geometry` cast to `geography` for distance: metres on the spheroid | `geometry(Point, srid)`, values via `ST_GeomFromEWKT`, planar distance in the system's units |
+| MySQL | lat-first WKT, `ST_Distance_Sphere` | x y WKT, `ST_Distance` |
+| SQL Server | `GEOGRAPHY` | `GEOMETRY`, `geometry::STGeomFromText` |
+| SQLite (SpatiaLite) | `Distance(…, 1)` (ellipsoid) | `Distance(…)` (planar) |
+| DuckDB | `ST_Distance_Sphere` | `ST_Distance` |
+| IndexedDB | haversine | planar |
+| MongoDB | WGS84 only | refused: GeoJSON is WGS84 by definition |
+
+Before the release after 2.31.0 every Postgres value and search point
+went through `ST_GeogFromText`, which PostGIS refuses for a projected
+SRID ("Only lon/lat coordinate systems are supported in geography"), so a
+3857 column could not even be written. `fallback: true` (JSON storage,
+haversine) only accepts a longitude / latitude SRID.
+
+`near` needs a radius (`withinMeters`, in the system's units for a
+projected SRID); without one it throws, because it would match every
+row. Sort nearest-first with `orderBy: { col: { nearTo } }`.
+
 | SRID | Name | Units | When it wins |
 |---|---|---|---|
 | 4326 | WGS84 | degrees | Default. Anything taking GPS / GeoJSON input. Sphere/ellipsoid distance via the dialect's geography type. |
