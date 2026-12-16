@@ -540,7 +540,8 @@ console.log(await db.$diff());
 
    const client = await MongoClient.connect(process.env.DATABASE_URL!);
    const mdb = client.db();
-   for (const m of Object.values(models) as any[]) {
+   // Only the model() definitions: a barrel can export other things too.
+   for (const m of Object.values(models).filter((x: any) => x?.collection && x?.fields) as any[]) {
      const coll = mdb.collection(m.collection);
      for (const [name, fd] of Object.entries<any>(m.fields)) {
        if (fd.kind === 'id') continue;

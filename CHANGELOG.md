@@ -21,6 +21,46 @@ MongoDB, read back as strings, and get new default column types on MySQL /
 SQL Server / DuckDB; nested writes that were skipped now run or throw;
 `$migrate({ dryRun: true })` throws on SQL.
 
+### Release fixes (2026-12-16)
+
+**Changed: decimal aggregates are exact strings.** `_sum`, `_avg`, `_min`
+and `_max` of an `f.decimal()` column come back as strings, as decimal values
+themselves do (Prisma returns a `Decimal`); `_count` stays a number. They were
+JavaScript numbers, so `_sum` of `12345678901234567.89` came back rounded on
+Postgres, MySQL and MongoDB. Also for relation aggregates on MongoDB, which
+returned a raw `Decimal128`. The result type says `string | null`. SQLite
+stores a decimal as a double, so its sum is a string of that double.
+*Breaking:* code doing arithmetic on a decimal `_sum` must parse it
+(`Number(x)` or a decimal library). Tests: `decimal-values.spec.ts`.
+
+**Fixed: IndexedDB unique clashes were P2010, not P2002.** The error map
+checked `err instanceof Error`, which a `DOMException` from another realm (a
+worker, jsdom, fake-indexeddb under a test runner) is not, so every write
+path (create, createMany, update, updateMany, upsert, nested creates,
+updateEach) reported a unique clash as `P2010`. Errors are now mapped by
+name. Also: `createMany({ skipDuplicates: true })` used `put`, which
+*replaced* a row whose primary key clashed; it now skips it, as on every other
+database. Tests: `indexeddb-unique-errors.spec.ts`.
+
+**Fixed: SQLite `f.bigint()` past 2^53.** better-sqlite3 returned integers
+as JavaScript numbers, so a bigint column could not hold `9007199254740993n`
+(it read back rounded, and forge threw). Every statement now reads integers
+exactly; a value that fits a number is still a number, and `f.bigint()`
+columns are bigints, as on the other databases. An `f.int()` past 2^53 comes
+back as a bigint instead of a silently rounded number. Tests:
+`sqlite-bigint.spec.ts`, `update-data-values.spec.ts`.
+
+**Changed: a whole-filter `NOT` follows SQL on MongoDB and IndexedDB.**
+`NOT: { status: 'done' }` kept rows whose `status` is null or missing there
+(a plain negation); on SQL they are dropped, because `NULL = 'done'` is
+unknown, not false. Both now use SQL's three-valued logic:
+`NOT: { status: 'done', runs: 2 }` keeps a row with no status and `runs: 3`
+(the AND is false) and drops one with no status and `runs: 2` (unknown). A
+`not: { … }` nested filter and a relation `every` follow the same rule.
+*Breaking:* to keep null rows, add `OR: [{ status: null }]`. Tests:
+`not-null-semantics.spec.ts` (SQLite, Postgres, MongoDB, IndexedDB give the
+same rows).
+
 ### Hostile audit fixes (2026-12-16)
 
 **Fixed (security): a request body could inject SQL through `$queryRaw`.**
@@ -312,8 +352,8 @@ fixed offset and refuse a named zone.
 **Added: typed groupBy and aggregate results.** Both returned `any`. The
 result type now follows the request: `by` keys with their column types (a
 `Date | null` for a unit key), and each bucket with exactly the names asked
-for (`number` counts, `number | null` sums and averages, min / max in the
-column's type). Test: `groupby-types.typetest.ts`.
+for (`number` counts, `number | null` sums and averages (`string | null` on a
+decimal column), min / max in the column's type). Test: `groupby-types.typetest.ts`.
 
 **Added: sum / average / min / max over a relation.** Next to `_count` in
 `select` / `include`: `_avg: { select: { rating: { relation: 'ratings', field:
@@ -352,9 +392,10 @@ non-numeric text against an integer key.
 it with ObjectIds and matched nothing. The keys are now compared in the
 column's stored type, as the joins have done since 2.31.0.
 
-**Changed: aggregate values are numbers everywhere.** Counts, sums and
-averages come back as JavaScript numbers on every database, and min / max of
-a number column too. MySQL returned DECIMAL sums and averages as strings,
+**Changed: aggregate values are numbers everywhere** (except on decimal
+columns, whose sums, averages, min and max are exact strings; see above).
+Counts, sums and averages come back as JavaScript numbers on every database,
+and min / max of an int or float column too. MySQL returned DECIMAL sums and averages as strings,
 SQL Server and DuckDB likewise in places, and DuckDB returned COUNT as a
 bigint; Postgres already converted. A `by` column must now be a column of the
 model (a typo used to reach the database as an unknown column).

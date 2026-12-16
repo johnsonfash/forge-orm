@@ -1,6 +1,6 @@
 {
   "name": "forge-orm",
-  "version": "2.31.0",
+  "version": "3.0.0",
   "description": "TypeScript ORM with a Prisma-shaped API for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB, SQL Server, PGlite and the browser (sqlite-wasm, IndexedDB). One codebase, no codegen, no query engine; typed upserts, locking, geo, vector, JSON path and full-text search.",
   "license": "MIT",
   "author": "johnsonfash",

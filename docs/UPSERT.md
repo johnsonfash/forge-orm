@@ -863,9 +863,12 @@ constraint off.
 
 The rule is: every upsert `where` column-set must be DB-enforced unique.
 Either declare `.unique()` on the column, `uniques: [['col1', 'col2']]`
-on the model, or `indexes: [{ keys: { … }, unique: true }]` if the
-constraint needs a partial filter. See
-[`docs/INDEXES.md`](./INDEXES.md#4-partial-filter-indexes).
+on the model, or a non-partial `indexes: [{ keys: { … }, unique: true }]`.
+A unique index with a partial filter does **not** count: since 3.0.0 upsert
+refuses a `where` that only such an index pins, because the database can
+hold several rows with that key outside the filter. For "unique among live
+rows", use find, then create and catch `P2002` (see
+[UPGRADING.md](./UPGRADING.md#31-upsert-where-must-name-a-fully-unique-key)).
 
 ### Composite primary key with a `NULL` part
 
@@ -1012,14 +1015,34 @@ short version is:
   `db.<model>.upsert({ where, create, update })`. Do not write
   `findFirst → if/else → create/update`.
 * If the doc or PR comment says "unique by X" or "enforced at the app
-  layer," translate that into a DB constraint — `.unique()`,
-  `uniques: [...]`, or a partial-filter unique index. App-layer
-  uniqueness does not survive concurrent writers; the database has to
-  enforce it.
+  layer," translate that into a DB constraint — `.unique()` or
+  `uniques: [...]`. App-layer uniqueness does not survive concurrent
+  writers; the database has to enforce it.
+* A partial-filter unique index (e.g. unique among rows where
+  `deleted_at` is null) still enforces uniqueness, but since 3.0.0 it
+  cannot back an `upsert`: the `where` must name a fully unique key.
+  For those keys, find the live row first; if there is none, `create`
+  and catch `P2002` (another writer won the race), then update the row
+  that won:
+
+  ```ts
+  const live = await db.membership.findFirst({ where: { org_id, user_id, deleted_at: null } });
+  if (live) {
+    await db.membership.update({ where: { id: live.id }, data: { role } });
+  } else {
+    try {
+      await db.membership.create({ data: { org_id, user_id, role } });
+    } catch (e: any) {
+      if (e?.code !== 'P2002') throw e;
+      await db.membership.updateMany({ where: { org_id, user_id, deleted_at: null }, data: { role } });
+    }
+  }
+  ```
 
 The 2.1.0 cleanup pass collapsed 18 dallio repos to atomic `upsert` and
 added 21 schema constraints (11 plain uniques + 10 partial-filter
-uniques) on the back of this rule. See the
+uniques) on the back of this rule. (The upserts keyed on a partial-filter
+unique need the find-then-create pattern above on 3.0.0.) See the
 [`project_forge_2_1_cleanup`](../README.md) memory for the sweep
 summary.
 
