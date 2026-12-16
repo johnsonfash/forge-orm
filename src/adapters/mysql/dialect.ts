@@ -200,6 +200,10 @@ export const MysqlDialect: Dialect = {
     return `(JSON_EXTRACT(${quotedCol}, '$.${key}') + 0)`;
   },
 
+  jsonTypeExpr(quotedCol, path, params) {
+    return `JSON_TYPE(JSON_EXTRACT(${quotedCol}, ${this.placeholder(params, jsonPathSpec(path))}))`;
+  },
+
   jsonPathExpr(quotedCol, path, _operand, params) {
     // MySQL JSON_EXTRACT returns JSON-encoded values; for strings that means
     // a wrapping `"…"`. Wrap with JSON_UNQUOTE so equality against a plain

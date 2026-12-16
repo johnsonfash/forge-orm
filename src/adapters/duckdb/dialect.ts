@@ -182,6 +182,10 @@ export const DuckdbDialect: Dialect = {
   // json_extract returns JSON, and comparing JSON with a VARCHAR parameter
   // makes DuckDB parse the parameter as JSON: `= 'dark'` failed with
   // "Malformed JSON". Extract as the operand's own type instead.
+  jsonTypeExpr(quotedCol, path, params) {
+    return `json_type(${quotedCol}, ${this.placeholder(params, jsonPathSpec(path))})`;
+  },
+
   jsonPathExpr(quotedCol, path, operand, params, subOp) {
     const p = this.placeholder(params, jsonPathSpec(path));
     if (subOp === 'has') return `json_extract(${quotedCol}, ${p})`;

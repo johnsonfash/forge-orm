@@ -46,6 +46,30 @@ reads.
 | MSSQL 2016+| `JSON_VALUE(col, @p)` — scalars only                     | `JSON_VALUE([meta], @p1) >= @p2`                            |
 | Mongo      | Dotted key — `{ 'col.a.b.c': … }`                        | `{ 'meta.profile.age': { $gte: 18 } }`                      |
 
+### The value's JSON type is part of the comparison (2026-12)
+
+On every SQL database the value at the path is compared as the JSON type
+of the operand, as MongoDB and IndexedDB always did: `equals: 10` does not
+match `"10"`, `gt: 9` skips strings, and `equals: true` works on MySQL
+(it never matched there). The SQL checks the type first —
+`jsonb_typeof(…)` on Postgres, `json_type(…)` on SQLite / DuckDB,
+`JSON_TYPE(JSON_EXTRACT(…))` on MySQL — and only reads the value when it
+fits: numbers and booleans as `CASE WHEN <type is number> THEN <read> END
+<op> ?`, strings as `<read> <op> ? AND <type is string>` (so an
+expression index on the read still serves). MSSQL is unchanged.
+
+`not` matches a key that holds a non-null value other than the operand (a
+value of another type counts); a missing key or a JSON null is not a match,
+the same as a column's `not`. `equals: null` matches a missing key or a
+JSON null on every database (MySQL missed the JSON null). `has` is real
+array membership (`@>` on Postgres, `json_each` on SQLite, `JSON_CONTAINS`
+on MySQL / DuckDB); it was a text `LIKE` that failed on SQLite and MySQL
+and matched `[12]` for `has: 2` elsewhere. An unknown operator
+(`startsWith`) or a path with no operator throws; both used to compile to
+`IS NULL`.
+
+The tables below show the shape of the read; the type check wraps it.
+
 Numeric path segments emit native array indexing per dialect:
 `addresses[0].city` becomes `"meta"->'addresses'->0->>'city'` on PG,
 `$.addresses[0].city` on every JSON-extract dialect, and the dotted
@@ -544,7 +568,7 @@ casting (see the per-dialect section above).
 | `gte`    | `{ path: 'age', gte: 18 }`                                        | `(meta->>'age')::numeric >= $1`                       | ``JSON_UNQUOTE(...)`` `>= ?`                                                | `json_extract(...) >= ?`                       | `JSON_VALUE(...) >= @p1`                             | `{ 'meta.age': { $gte: 18 } }`                 |
 | `contains` | `{ path: 'bio', contains: 'eng' }`                              | `meta->>'bio' LIKE $1`  (`'%eng%'` escaped)            | ``JSON_UNQUOTE(...)`` `LIKE ?`                                              | `json_extract(...) LIKE ?`                     | `JSON_VALUE(...) LIKE @p1`                           | `{ 'meta.bio': { $regex: 'eng' } }`            |
 | `in`     | `{ path: 'role', in: ['a','b'] }`                                | `meta->>'role' IN ($1, $2)`                            | ``JSON_UNQUOTE(...)`` `IN (?, ?)`                                           | `json_extract(...) IN (?, ?)`                  | `JSON_VALUE(...) IN (@p1, @p2)`                      | `{ 'meta.role': { $in: ['a','b'] } }`          |
-| `has`    | `{ path: 'tags', has: 'urgent' }`                                | `(meta->'tags')::text LIKE $1`                        | text-form `LIKE` over the unquoted extract                                  | text-form `LIKE` over `json_extract`           | text-form `LIKE`                                     | `{ 'meta.tags': 'urgent' }`                    |
+| `has`    | `{ path: 'tags', has: 'urgent' }`                                | `meta->'tags' @> $1::jsonb`                           | `JSON_CONTAINS(JSON_EXTRACT(meta, ?), ?)`                                   | `EXISTS (… json_each(meta, ?) …)` / `json_contains(…)` | text-form `LIKE`                                     | `{ 'meta.tags': 'urgent' }`                    |
 
 A handful of pseudo-operators round it out via the regular scalar
 where vocabulary on a path-extracted column:
@@ -555,7 +579,7 @@ where vocabulary on a path-extracted column:
 | `isNull`    | `{ path: 'role', eq: null }`                                                       | SQL emits `IS NULL`; Mongo emits `{ field: null }` (matches both JSON null and absent) |
 | `startsWith`| `{ path: 'sku', contains: 'PRE-' }` plus app-side filter, or `db.$queryRaw`        | forge's `contains` is `%v%`, not `v%`           |
 | `endsWith`  | same — drop to `db.$queryRaw` for `LIKE 'v%'` / `'%v'` shapes                      |                                                |
-| `arrayContains` | `{ path: 'tags', has: 'x' }`                                                   | text-form for SQL; native for Mongo            |
+| `arrayContains` | `{ path: 'tags', has: 'x' }`                                                   | native on every dialect but MSSQL (text-form there) |
 | `arraySize` | `db.$queryRaw` — `jsonb_array_length(meta->'tags')` / `JSON_LENGTH` / `$size`      | not in the typed surface; portable raw form    |
 | `regex`     | not in the typed surface — `db.$queryRaw` with `~` (PG) / `REGEXP` / `$regex`      |                                                |
 

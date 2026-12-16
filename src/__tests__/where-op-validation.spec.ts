@@ -148,7 +148,7 @@ describe('cross-dialect compilation of the 2.7 where shapes', () => {
 
   it('dotted json path with a comparison emits typed access', () => {
     const node = buildSelect('post', post, { where: { 'meta.stats.views': { gte: 10 } } }, 'many', schema as any);
-    expect((sqlSelect(node, post) as any).sql).toContain(`("posts"."meta"->'stats'->>'views')::numeric >= $1`);
+    expect((sqlSelect(node, post) as any).sql).toContain(`THEN ("posts"."meta"->'stats'->>'views')::numeric END >= $1`);
     expect((mongoSelect(node, post) as any).args.filter).toEqual({ 'meta.stats.views': { $gte: 10 } });
   });
 });

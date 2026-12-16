@@ -426,40 +426,35 @@ export function buildWhereTree(
          * behaviour breaks.
          */
         type JsonSubOp = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'contains' | 'in' | 'has';
-        let subOp: JsonSubOp = 'eq';
-        let subValue: any = null;
-        let found = false;
-        for (const [userOp, irSubOp] of Object.entries(PATH_SUB_OPS)) {
-          if (userOp in value) {
-            subOp = irSubOp as JsonSubOp;
-            subValue = (value as any)[userOp];
-            found = true;
-            break;
-          }
+        const internal: JsonSubOp[] = ['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'contains', 'in', 'has'];
+        // Every key but `path` and `mode` is an operator. An unknown one, or
+        // none at all, used to compile to `<path> IS NULL` — the rows WITHOUT
+        // the key, silently.
+        const opKeys = Object.keys(value).filter((k) => k !== 'path' && k !== 'mode' && (value as any)[k] !== undefined);
+        if (opKeys.length === 0) {
+          throw new Error(
+            `[forge] where.${key}: a path filter needs an operator — e.g. { path: ${JSON.stringify(value.path)}, equals: … }. ` +
+            `Paths support: ${Object.keys(PATH_SUB_OPS).join(', ')}.`,
+          );
         }
-        if (!found) {
-          const internal: JsonSubOp[] = ['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'contains', 'in', 'has'];
-          for (const k of internal) {
-            if (k in value) {
-              subOp = k;
-              subValue = (value as any)[k];
-              found = true;
-              break;
-            }
+        for (const k of opKeys) {
+          const subOp = (PATH_SUB_OPS[k] ?? (internal.includes(k as JsonSubOp) ? k : undefined)) as JsonSubOp | undefined;
+          if (!subOp) {
+            throw new Error(
+              `[forge] unsupported operator '${k}' on where.${key} path ${JSON.stringify(value.path)}. ` +
+              `Paths support: ${Object.keys(PATH_SUB_OPS).join(', ')}.`,
+            );
           }
+          children.push({
+            kind: 'leaf',
+            field: key,
+            op: 'jsonPath',
+            value: (value as any)[k],
+            jsonPath: { path: pathArr, subOp },
+            // `mode: 'insensitive'` belongs to the path form too.
+            caseInsensitive: (value as any).mode === 'insensitive' || undefined,
+          });
         }
-        children.push({
-          kind: 'leaf',
-          field: key,
-          op: 'jsonPath',
-          value: subValue,
-          jsonPath: { path: pathArr, subOp },
-          // `mode: 'insensitive'` belongs to the path form too. Without
-          // it a path `contains` emitted LIKE where the same operator on
-          // a scalar column emits ILIKE, so a case-insensitive search
-          // inside a json blob quietly matched only exact case.
-          caseInsensitive: (value as any).mode === 'insensitive' || undefined,
-        });
         continue;
       }
       // Geo polygon containment — accepts single-ring, Polygon-with-holes,

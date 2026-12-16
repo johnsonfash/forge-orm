@@ -68,7 +68,7 @@ describe('DuckDB JSON path filters and decode', () => {
       { prefs: { path: 'theme', eq: 'dark' } }, { prefs: { path: 'score', gte: 1 } },
     ] } }, 'many'), Doc as never).sql;
     expect(sql).toMatch(/json_extract_string\("docs"\."prefs", \$\d\) = \$\d/);
-    expect(sql).toMatch(/TRY_CAST\(json_extract\("docs"\."prefs", \$\d\) AS DOUBLE\) >= \$\d/);
+    expect(sql).toMatch(/TRY_CAST\(json_extract\("docs"\."prefs", \$\d\) AS DOUBLE\) END >= \$\d/);
   });
 });
 

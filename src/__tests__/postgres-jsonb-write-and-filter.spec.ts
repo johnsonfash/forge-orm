@@ -127,15 +127,16 @@ describe('a path filter speaks the public operator vocabulary', () => {
     // form forge's own error message tells people to write matched
     // nothing: subOp stayed at its 'eq' default and the value stayed
     // null, giving `meta->>'a' IS NULL` for `equals: 5`.
-    expect(sql({ meta: { path: ['a'], equals: 5 } })).toMatch(/->>'a'\)::numeric = \$1/);
+    expect(sql({ meta: { path: ['a'], equals: 5 } })).toMatch(/->>'a'\)::numeric END = \$1/);
     expect(params({ meta: { path: ['a'], equals: 5 } })).toEqual([5]);
     expect(sql({ meta: { path: ['a'], equals: 5 } })).not.toMatch(/IS NULL/);
   });
 
   it('the other public names work too', () => {
-    expect(sql({ meta: { path: ['a'], not: 5 } })).toMatch(/<> \$1/);
+    // not: the key holds a non-null value other than 5.
+    expect(sql({ meta: { path: ['a'], not: 5 } })).toMatch(/NOT COALESCE\(.* = \$1, FALSE\)/);
     expect(sql({ meta: { path: ['a'], gte: 5 } })).toMatch(/>= \$1/);
-    expect(sql({ meta: { path: ['a'], in: [1, 2] } })).toMatch(/IN \(\$1, \$2\)/);
+    expect(sql({ meta: { path: ['a'], in: [1, 2] } })).toMatch(/= \$1 OR .* = \$2/);
   });
 
   it('the internal spellings still work, so nothing written before breaks', () => {

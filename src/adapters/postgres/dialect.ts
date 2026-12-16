@@ -186,6 +186,14 @@ export interface Dialect {
    */
   jsonPathExpr?(quotedCol: string, path: string[], operand: unknown, params: unknown[], subOp?: string): string;
 
+  /**
+   * The JSON type of the value at `path`, as this database names it, and the
+   * names that count as number / string / boolean (see JSON_TYPE_NAMES in
+   * compile-from-ir). A path comparison checks it first, so `10` does not
+   * equal `"10"` and a range on numbers skips strings.
+   */
+  jsonTypeExpr?(quotedCol: string, path: string[], params: unknown[]): string;
+
   /** A numeric member of a JSON object column, for the fallback geo bbox. */
   jsonNumberExpr?(quotedCol: string, key: string): string;
   /**

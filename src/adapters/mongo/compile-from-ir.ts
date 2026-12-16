@@ -292,7 +292,8 @@ function compileLeaf(
       // already ignored case.
       const ci = !!leaf.caseInsensitive && typeof v === 'string';
       if (op === 'eq') out[dotted] = ci ? { $regex: '^' + escapeRegex(String(v)) + '$', $options: 'i' } : { $eq: v };
-      else if (op === 'ne')  out[dotted] = ci ? { $not: { $regex: '^' + escapeRegex(String(v)) + '$', $options: 'i' } } : { $ne:  v };
+      // As a column's `not`: a null or missing value is not a match.
+      else if (op === 'ne')  out[dotted] = v == null ? { $ne: null } : ci ? { $not: { $regex: '^' + escapeRegex(String(v)) + '$', $options: 'i' }, $ne: null } : { $nin: [v, null] };
       else if (op === 'lt')  out[dotted] = { $lt:  v };
       else if (op === 'lte') out[dotted] = { $lte: v };
       else if (op === 'gt')  out[dotted] = { $gt:  v };

@@ -22,6 +22,7 @@ import { multiPolygonBbox } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
 import { unknownTargetError } from '../../ir/build/where';
 import { hasFallbackGeo } from '../shared/haversine';
+import { jsonPathSpec } from '../json-path-spec';
 import { aggRef, groupAggs, type AggBucket, type AggEntry } from '../../ir/group-aggs';
 import { groupKeys, isComputedKey } from '../../ir/group-keys';
 import { groupKeySql } from '../shared/group-sql';
@@ -154,6 +155,11 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
       // sides lowered, not a wildcard-free LIKE: an index on LOWER(col)
       // serves it, and it is what a hand-written query says.
       if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${textCol(ctx, leaf.field, col)}) = LOWER(${ph(leaf.value)})`;
+      // A whole json / list value on MySQL: compared as JSON, not as the text
+      // of the parameter (which never equalled the column).
+      if (ctx.d.name === 'mysql' && leaf.value !== null && typeof leaf.value === 'object' && !(leaf.value instanceof Date)) {
+        return `${col} = CAST(${ph(JSON.stringify(leaf.value))} AS JSON)`;
+      }
       return `${col} = ${ph(leaf.value)}`;
     case 'ne':
       if (leaf.value === null) return `${col} IS NOT NULL`;
@@ -252,51 +258,109 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
     case 'jsonPath': {
       if (!leaf.jsonPath) return ctx.d.trueLiteral;
       const { path, subOp } = leaf.jsonPath;
-      const rawCol = `${ctx.table}.${ctx.d.quoteIdent(leaf.field)}`;
-      const rendered = ctx.d.jsonPathExpr
-        ? ctx.d.jsonPathExpr(rawCol, path, leaf.value, ctx.params, subOp)
-        : pgJsonPath(rawCol, path, leaf.value);
-      // Compare the extracted value against the user-supplied operand using
-      // the same operator vocabulary as scalar leaves.
-      const ph = (v: unknown) => ctx.d.placeholder(ctx.params, v);
+      const d = ctx.d;
+      const rawCol = `${ctx.table}.${d.quoteIdent(leaf.field)}`;
+      const ph = (v: unknown) => d.placeholder(ctx.params, v);
+      const render = (v: unknown) => d.jsonPathExpr
+        ? d.jsonPathExpr(rawCol, path, v, ctx.params, subOp)
+        : pgJsonPath(rawCol, path, v);
+      // The value's JSON type is checked before it is compared: on SQL the
+      // path was read as text, so `equals: 10` matched "10", a range on
+      // numbers matched numeric-looking strings, and MySQL compared a
+      // boolean with the text 'true' (never equal). Every SQL string below
+      // is built in the order it is written, so bound parameters line up.
+      const fk = (ctx.model.fields[leaf.field] as FieldDef | undefined)?.kind;
+      const names = JSON_TYPE_NAMES[d.name];
+      const typeOf = (): string | null => {
+        if (!names || !(fk === 'json' || fk === 'embed' || fk === 'embedMany')) return null;
+        if (d.name === 'postgres') return `jsonb_typeof(${pgJsonNav(rawCol, path)})`;
+        return d.jsonTypeExpr ? d.jsonTypeExpr(rawCol, path, ctx.params) : null;
+      };
+      const kindOf = (v: unknown): 'number' | 'string' | 'boolean' | null =>
+        typeof v === 'number' || typeof v === 'bigint' ? 'number' : typeof v === 'string' ? 'string' : typeof v === 'boolean' ? 'boolean' : null;
+      const inList = (t: string, list: string[]) => `${t} IN (${list.map((n) => `'${n}'`).join(', ')})`;
+      const cmpOne = (op: string, v: unknown, ci = false): string => {
+        const k = kindOf(v);
+        if (k === 'string' && names && (fk === 'json' || fk === 'embed' || fk === 'embedMany')) {
+          // Text needs no cast, so the comparison stays as written (an
+          // expression index on it still serves) and the type check is ANDed.
+          const cmp = ci ? `LOWER(${render(v)}) ${op} LOWER(${ph(v)})` : `${render(v)} ${op} ${ph(v)}`;
+          const t = typeOf();
+          return t ? `(${cmp} AND ${inList(t, names.string)})` : cmp;
+        }
+        const t = k ? typeOf() : null;
+        if (!t || !k) {
+          return ci && typeof v === 'string' ? `LOWER(${render(v)}) ${op} LOWER(${ph(v)})` : `${render(v)} ${op} ${ph(coerceJsonOperand(v))}`;
+        }
+        if (k === 'boolean' && d.name === 'sqlite') {
+          // json_type names the boolean itself; json_extract gives 1 / 0.
+          const want = `${t} = '${v ? 'true' : 'false'}'`;
+          return op === '=' ? want : `${t} = '${v ? 'false' : 'true'}'`;
+        }
+        const value = `CASE WHEN ${inList(t, names![k])} THEN ${render(v)} END`;
+        const operand = k === 'boolean' && d.name === 'mysql' ? String(v) : coerceJsonOperand(v);
+        return ci && typeof v === 'string' ? `LOWER(${value}) ${op} LOWER(${ph(v)})` : `${value} ${op} ${ph(operand)}`;
+      };
       switch (subOp) {
-        case 'eq':
-          if (leaf.value === null) return `${rendered} IS NULL`;
-          if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${rendered}) = LOWER(${ph(leaf.value)})`;
-          return `${rendered} = ${ph(coerceJsonOperand(leaf.value))}`;
-        case 'ne':
-          if (leaf.value === null) return `${rendered} IS NOT NULL`;
-          if (leaf.caseInsensitive && typeof leaf.value === 'string') return `LOWER(${rendered}) <> LOWER(${ph(leaf.value)})`;
-          return `${rendered} <> ${ph(coerceJsonOperand(leaf.value))}`;
-        case 'lt':  return `${rendered} < ${ph(coerceJsonOperand(leaf.value))}`;
-        case 'lte': return `${rendered} <= ${ph(coerceJsonOperand(leaf.value))}`;
-        case 'gt':  return `${rendered} > ${ph(coerceJsonOperand(leaf.value))}`;
-        case 'gte': return `${rendered} >= ${ph(coerceJsonOperand(leaf.value))}`;
+        case 'eq': {
+          if (leaf.value === null) {
+            // Missing, or a JSON null. MySQL reads a JSON null as the text
+            // 'null', so the type is what tells.
+            const t = typeOf();
+            return t ? `(${t} IS NULL OR ${typeOf()} IN (${names!.null.map((n) => `'${n}'`).join(', ')}))` : `${render(null)} IS NULL`;
+          }
+          return cmpOne('=', leaf.value, !!leaf.caseInsensitive);
+        }
+        case 'ne': {
+          if (leaf.value === null) {
+            const t = typeOf();
+            return t ? `${t} NOT IN (${names!.null.map((n) => `'${n}'`).join(', ')})` : `${render(null)} IS NOT NULL`;
+          }
+          // As a column's `not`: the key must hold a non-null value, and not
+          // this one. A value of another type is "not equal".
+          const t = kindOf(leaf.value) ? typeOf() : null;
+          if (!t) return cmpOne('<>', leaf.value, !!leaf.caseInsensitive);
+          const eq = cmpOne('=', leaf.value, !!leaf.caseInsensitive);
+          return `(${t} NOT IN (${names!.null.map((n) => `'${n}'`).join(', ')}) AND NOT COALESCE(${eq}, ${d.falseLiteral}))`;
+        }
+        case 'lt':  return cmpOne('<', leaf.value);
+        case 'lte': return cmpOne('<=', leaf.value);
+        case 'gt':  return cmpOne('>', leaf.value);
+        case 'gte': return cmpOne('>=', leaf.value);
         case 'contains': {
           // `likeOp`, not a bare LIKE: a path `contains` has to honour
-          // `mode: 'insensitive'` exactly as the scalar form does, or a
-          // case-insensitive search inside a json blob silently matches
-          // only the case it was given.
+          // `mode: 'insensitive'` exactly as the scalar form does.
           const v = String(leaf.value);
-          return likeOp(ctx, rendered, `%${escapeForLike(v)}%`, !!leaf.caseInsensitive);
+          return likeOp(ctx, render(leaf.value), `%${escapeForLike(v)}%`, !!leaf.caseInsensitive);
         }
         case 'in': {
           const arr = leaf.value as unknown[];
-          if (leaf.caseInsensitive && arr.length && arr.every((v) => typeof v === 'string')) {
-            // One mention of `rendered`: on positional-parameter dialects its
-            // bound path would otherwise need re-binding for every value.
-            return `LOWER(${rendered}) IN (${arr.map((v) => `LOWER(${ph(v)})`).join(', ')})`;
+          if (!arr.length) return d.falseLiteral;
+          if (leaf.caseInsensitive && arr.every((v) => typeof v === 'string')) {
+            return `LOWER(${render(arr[0])}) IN (${arr.map((v) => `LOWER(${ph(v)})`).join(', ')})`;
           }
-          if (!arr.length) return ctx.d.falseLiteral;
-          return `${rendered} IN (${arr.map((v) => ph(coerceJsonOperand(v))).join(', ')})`;
+          if (arr.every((v) => typeof v === 'string')) {
+            const list = `${render(arr[0])} IN (${arr.map((v) => ph(v)).join(', ')})`;
+            const t = typeOf();
+            return t ? `(${list} AND ${inList(t, names!.string)})` : list;
+          }
+          return `(${arr.map((v) => cmpOne('=', v)).join(' OR ')})`;
         }
         case 'has': {
-          // Array containment — the extracted value is itself a JSON array.
-          // Cheapest cross-dialect: cast to text + LIKE on the JSON repr.
-          return `${rendered}::text LIKE ${ph('%' + JSON.stringify(leaf.value) + '%')}`;
+          // Array membership, as a JSON value. It cast the array to text
+          // and ran LIKE — `::text` is not SQL on SQLite or MySQL, and on
+          // the others `has: 2` matched [12].
+          const v = leaf.value;
+          switch (d.name) {
+            case 'postgres': return `${pgJsonNav(rawCol, path)} @> ${ph(JSON.stringify([v]))}::jsonb`;
+            case 'sqlite': return `EXISTS (SELECT 1 FROM json_each(${rawCol}, ${ph(jsonPathSpec(path))}) WHERE json_each.value = ${ph(typeof v === 'boolean' ? (v ? 1 : 0) : v)})`;
+            case 'mysql': return `JSON_CONTAINS(JSON_EXTRACT(${rawCol}, ${ph(jsonPathSpec(path))}), ${ph(JSON.stringify(v))})`;
+            case 'duckdb': return `json_contains(json_extract(${rawCol}, ${ph(jsonPathSpec(path))}), ${ph(JSON.stringify(v))})`;
+            default: return `${render(v)} LIKE ${ph('%' + JSON.stringify(v) + '%')}`;
+          }
         }
       }
-      return ctx.d.trueLiteral;
+      throw new Error(`[forge] where.${leaf.field}: path operator '${String(subOp)}' is not supported.`);
     }
     case 'near': {
       const fld = ctx.model.fields[leaf.field];
@@ -352,6 +416,23 @@ function compileLeaf(ctx: CompileCtx, leaf: Extract<WhereTree, { kind: 'leaf' }>
 // `->`/`->>` always treats string keys; numeric segments index into arrays).
 // We emit ->> at the LEAF (text extraction) and cast based on the operand
 // type for the comparison.
+// JSON type names per database for the path type check. `null` is a JSON null.
+const JSON_TYPE_NAMES: Partial<Record<Dialect['name'], Record<'number' | 'string' | 'boolean' | 'null', string[]>>> = {
+  postgres: { number: ['number'], string: ['string'], boolean: ['boolean'], null: ['null'] },
+  sqlite: { number: ['integer', 'real'], string: ['text'], boolean: ['true', 'false'], null: ['null'] },
+  mysql: { number: ['INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL'], string: ['STRING'], boolean: ['BOOLEAN'], null: ['NULL'] },
+  duckdb: { number: ['BIGINT', 'UBIGINT', 'HUGEINT', 'INTEGER', 'DOUBLE'], string: ['VARCHAR'], boolean: ['BOOLEAN'], null: ['NULL'] },
+};
+
+// The jsonb at a path (-> all the way), for jsonb_typeof and @>.
+function pgJsonNav(rawCol: string, path: string[]): string {
+  let expr = rawCol;
+  for (const seg of path) {
+    expr = /^\d+$/.test(seg) ? `${expr}->${Number(seg)}` : `${expr}->'${seg.replace(/'/g, "''")}'`;
+  }
+  return expr;
+}
+
 function pgJsonPath(rawCol: string, path: string[], operand: unknown): string {
   if (path.length === 0) return rawCol;
   // Build the navigation chain with -> for all but the last, ->> for the last

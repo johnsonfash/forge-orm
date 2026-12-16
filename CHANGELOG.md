@@ -147,6 +147,18 @@ Tests: `null-filters.spec.ts`.
 A bucket entry set to `true` must name a column (or `_all`); other names
 must be named-aggregate objects. `forge:typesafety` passes again.
 
+**Fixed: json path filters compared text on SQL.** `{ meta: { path: 'score',
+equals: 10 } }` matched `"10"`, `gt: 9` matched the string `"10"`, MySQL
+never matched `equals: true` (and matched `false` for both), `has` emitted
+`::text` (an error on SQLite and MySQL; `has: 2` matched `[12]` elsewhere),
+and an unknown operator or a path with no operator compiled to `IS NULL`.
+The SQL now checks the JSON type at the path, `has` is array membership,
+path `not` skips missing / null values (as a column's does), MySQL finds a
+JSON null for `equals: null`, and whole-value json / list `equals` works on
+MySQL and IndexedDB. *Breaking:* a path filter that relied on `"10"`
+matching `10`, or with a misspelt operator, now returns other rows / throws.
+Tests: `json-path-filters.spec.ts`.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and

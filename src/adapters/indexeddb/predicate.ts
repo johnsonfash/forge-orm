@@ -79,7 +79,7 @@ function compileLeaf(leaf: WhereLeaf): RowPredicate {
         const at = nestedGet(r);
         switch (subOp) {
           case 'eq':  return eqValue(at, value, caseInsensitive);
-          case 'ne':  return !eqValue(at, value, caseInsensitive);
+          case 'ne':  return value == null ? at != null : at != null && !eqValue(at, value, caseInsensitive);
           case 'lt':  return cmp(at, value) <  0;
           case 'lte': return cmp(at, value) <= 0;
           case 'gt':  return cmp(at, value) >  0;
@@ -121,6 +121,14 @@ function eqValue(a: unknown, b: unknown, ci?: boolean): boolean {
   if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
   if (a instanceof Date && typeof b === 'string') return a.getTime() === Date.parse(b);
   if (typeof a === 'string' && typeof b === 'string' && ci) return a.toLowerCase() === b.toLowerCase();
+  // A whole json / list value: equal when the structure is (it compared
+  // object identity, so it never matched).
+  if (typeof a === 'object' && typeof b === 'object') {
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) return a.length === (b as unknown[]).length && a.every((x, i) => eqValue(x, (b as unknown[])[i]));
+    const ka = Object.keys(a as object), kb = Object.keys(b as object);
+    return ka.length === kb.length && ka.every((k) => eqValue((a as any)[k], (b as any)[k]));
+  }
   return false;
 }
 

@@ -178,6 +178,10 @@ export const SqliteDialect: Dialect = {
     return `json_extract(${quotedCol}, ${this.placeholder(params, jsonPathSpec(path))})`;
   },
 
+  jsonTypeExpr(quotedCol, path, params) {
+    return `json_type(${quotedCol}, ${this.placeholder(params, jsonPathSpec(path))})`;
+  },
+
   geoWithinPolygonClause(quotedCol, field, multiPolygon, params) {
     const srid = field.geo?.srid ?? 4326;
     const wkt = toGeoWKT(multiPolygon, 'lng-lat');
