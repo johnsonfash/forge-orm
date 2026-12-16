@@ -159,6 +159,17 @@ MySQL and IndexedDB. *Breaking:* a path filter that relied on `"10"`
 matching `10`, or with a misspelt operator, now returns other rows / throws.
 Tests: `json-path-filters.spec.ts`.
 
+**Fixed: written values were stored differently per database.** A string
+`'false'` for a boolean became TRUE on SQLite / MySQL and the string
+`'false'` on MongoDB / IndexedDB; `'12abc'` for an int was stored as text
+on SQLite / MongoDB / IndexedDB; `1.9` for an int became 2 on MySQL /
+DuckDB; an unknown enum value, a null on a required field and a missing
+required field were stored by MongoDB and IndexedDB. forge now refuses
+them before the query on every database (enum `P2004`, required `P2011`, as
+the SQL constraints reported). *Breaking (MongoDB especially):* writes that
+relied on loose values, or that omit a required field without a default,
+now throw. Tests: `write-value-checks.spec.ts`.
+
 **Fixed: unknown arguments were ignored.** `updateMany({ wehre, data })`
 updated every row; `deleteMany({ where, limit: 1 })` deleted every match;
 `include: { posts: { wherre } }` returned every post. Every model method and

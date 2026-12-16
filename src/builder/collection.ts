@@ -1,5 +1,6 @@
 import type { ClientSession, Collection, Document } from 'mongodb';
 import { assertKnownArgs, FIND_ARGS } from '../ir/build/paging';
+import { checkCreateRow } from '../ir/build/value-check';
 import { objectIdHex } from '../object-id';
 // Use the WebCrypto global — present in browsers, Node 16+, Deno, Bun, Workers.
 // Falls back to a Math.random v4 layout only if WebCrypto is missing entirely
@@ -734,7 +735,11 @@ export class CollectionWrapper<
   ): Promise<any[]> {
     const mk = this._modelKey();
     await this._resolveOwning(splits);
-    const rows = splits.map((sp) => this.adapter.coerceInbound(this.model, this._fillAutoId(sp.scalar)));
+    const rows = splits.map((sp) => {
+      const row = this._fillAutoId(sp.scalar);
+      checkCreateRow(this.model, row);
+      return this.adapter.coerceInbound(this.model, row);
+    });
     const node = buildInsert(mk, this.model, { rows }, schema as any);
     // Nested writes below need each row's join keys. When the rows already
     // carry them (ids supplied or generated here), nothing has to come back.
@@ -873,7 +878,11 @@ export class CollectionWrapper<
     this._assertWritable('createMany');
     if (!Array.isArray(args.data) || args.data.length === 0) return { count: 0 };
     const mk = this._modelKey();
-    const rows = args.data.map((d) => this.adapter.coerceInbound(this.model, this._fillAutoId(d)));
+    const rows = args.data.map((d) => {
+      const row = this._fillAutoId(d);
+      checkCreateRow(this.model, row);
+      return this.adapter.coerceInbound(this.model, row);
+    });
     const node = buildInsert(
       mk, this.model,
       { rows, skipDuplicates: args.skipDuplicates },
@@ -1199,7 +1208,9 @@ export class CollectionWrapper<
     // Build a coerced create payload for $setOnInsert. The compile-from-ir
     // layer applies defaults; we only need to pre-coerce here so user-supplied
     // ids/dates become BSON types before going through Mongo's BSON.
-    const createCoerced = this.adapter.coerceInbound(this.model, this._fillAutoId(args.create));
+    const createRow = this._fillAutoId(args.create);
+    checkCreateRow(this.model, createRow);
+    const createCoerced = this.adapter.coerceInbound(this.model, createRow);
     const node = this._coerceUpdateSet(buildUpdate(
       mk, this.model,
       { where: args.where, data: this._applyUpdatedAt(args.update), many: false, upsertCreate: createCoerced, ...this._scalarReturning(args) },

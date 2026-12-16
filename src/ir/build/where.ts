@@ -473,6 +473,12 @@ export function buildWhereTree(
       }
       buildOperatorLeaves(model, key, value, insensitive, children);
     } else {
+      // `{ ok: 'false' }` on a boolean matched rows holding TRUE on SQLite
+      // and MySQL and nothing elsewhere; it is a mistake, as in Prisma.
+      const kind = (model.fields?.[key] as { kind?: string } | undefined)?.kind;
+      if (kind === 'bool' && value !== null && typeof value !== 'boolean') {
+        throw new Error(`[forge] where.${key} on '${model.collection}' is a boolean; got ${JSON.stringify(value)}.`);
+      }
       children.push({ kind: 'leaf', field: key, op: 'eq', value });
     }
   }

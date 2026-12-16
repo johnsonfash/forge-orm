@@ -463,6 +463,23 @@ and DB-enforce the natural key via `uniques`.
 
 ---
 
+## Values are checked before they are written
+
+Since 2026-12 forge checks each written value against its field, the same
+way on every database (Prisma does the same before the query):
+
+* `f.bool()` takes `true` / `false` only (`'false'` was stored as TRUE on
+  SQLite and MySQL and as a string on MongoDB / IndexedDB). A `where` on a
+  boolean with a non-boolean value throws too.
+* `f.int()` takes a whole number in the 32-bit range (`'12abc'` was stored
+  as text on SQLite / MongoDB / IndexedDB; `1.9` became 2 on MySQL and DuckDB).
+  Use `f.bigint()` for larger values. `f.float()` takes a finite number.
+* An enum value outside the list throws `P2004`, as the SQL CHECK did;
+  MongoDB and IndexedDB stored it.
+* `null` on a required field, or a create without a required field that has
+  no default, throws `P2011` (MongoDB and IndexedDB stored it). List fields
+  (`stringArray`, `intArray`, `embedMany`) start empty when not given.
+
 ## Field modifiers
 
 Every modifier is immutable: it returns a new `Field` rather than mutating

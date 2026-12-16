@@ -105,8 +105,10 @@ describe('update data: operator objects are validated on scalar columns', () => 
 
   it('passes Dates and null through as plain assignment', () => {
     const at = new Date();
-    const frag = buildUpdateData(post, { published_at: at, author_id: null });
-    expect(frag.set).toEqual({ published_at: at, author_id: null });
+    const frag = buildUpdateData(post, { published_at: at, meta: null });
+    expect(frag.set).toEqual({ published_at: at, meta: null });
+    // A required column cannot be set to null (as in Prisma).
+    expect(() => buildUpdateData(post, { author_id: null })).toThrow(/is required; null/);
   });
 });
 
