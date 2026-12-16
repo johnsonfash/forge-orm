@@ -279,7 +279,7 @@ function stripPostFilterOps(w: WhereTree | undefined): WhereTree | undefined {
     }
     if (n.kind === 'not') {
       const inner = walk(n.child);
-      return inner ? { kind: 'not', child: inner } : undefined;
+      return inner ? { ...n, child: inner } : undefined;
     }
     return n;
   };

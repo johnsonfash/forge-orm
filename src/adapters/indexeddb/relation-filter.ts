@@ -35,7 +35,7 @@ export async function resolveRelationFilters(
     case 'or':
       return { kind: tree.kind, children: await Promise.all(tree.children.map((c) => resolveRelationFilters(db, schema, model, c) as Promise<WhereTree>)) };
     case 'not':
-      return { kind: 'not', child: (await resolveRelationFilters(db, schema, model, tree.child))! };
+      return { ...tree, child: (await resolveRelationFilters(db, schema, model, tree.child))! };
     case 'leaf':
       return tree;
   }
@@ -59,5 +59,5 @@ export async function resolveRelationFilters(
   // "No matching related row" includes rows with no link at all: a NOT
   // around IN keeps them (notIn now skips nulls, as on SQL).
   const leaf: WhereTree = { kind: 'leaf', field: parentField, op: 'in', value: keys };
-  return found ? leaf : { kind: 'not', child: leaf };
+  return found ? leaf : { kind: 'not', child: leaf, plain: true };
 }

@@ -12,6 +12,7 @@
 // applies them AFTER cursor scanning, not through this function. Relation
 // filters are resolved to key lists before they get here (relation-filter.ts).
 
+import { whereFalse } from '../../ir/sql-not';
 import type { WhereLeaf, WhereTree } from '../../ir/types';
 
 export type RowPredicate = (row: Record<string, unknown>) => boolean;
@@ -31,6 +32,9 @@ export function compilePredicate(tree: WhereTree | undefined): RowPredicate {
       return (r) => parts.some((p) => p(r));
     }
     case 'not': {
+      // SQL's NOT: a row whose compared field is null matches neither the
+      // filter nor its NOT (ir/sql-not.ts).
+      if (!tree.plain) return compilePredicate(whereFalse(tree.child));
       const p = compilePredicate(tree.child);
       return (r) => !p(r);
     }

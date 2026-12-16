@@ -1,3 +1,4 @@
+import { whereFalse } from '../../ir/sql-not';
 import type {
   CountNode,
   CursorSpec,
@@ -68,7 +69,10 @@ function compileWhereNode(model: ModelDef<any>, tree: WhereTree, lk?: LookupCtx)
       if (tree.children.length === 0) return { _id: { $in: [] } };
       return { $or: tree.children.map((c) => compileWhereNode(model, c, lk)) };
     case 'not':
-      return { $nor: [compileWhereNode(model, tree.child, lk)] };
+      // SQL's NOT: a row whose compared field is null matches neither the
+      // filter nor its NOT. $nor alone kept those rows.
+      if (tree.plain) return { $nor: [compileWhereNode(model, tree.child, lk)] };
+      return compileWhereNode(model, whereFalse(tree.child), lk);
     case 'relation':
       if (lk) return compileRelationLookup(model, tree, lk);
       // Mongo has no join in a plain find, so a relation filter cannot be
@@ -124,7 +128,9 @@ function compileRelationLookup(
   const sub: LookupCtx = { stages: [], fields: [], n: lk.n };
   const nested = tree.nested ? compileWhereNode(target, tree.nested, sub) : {};
   const negate = tree.mode === 'every' && nonEmpty(nested);
-  if (nonEmpty(nested)) inner.push(negate ? { $nor: [nested] } : nested);
+  // `every` = no child for which the filter is FALSE: a child whose field is
+  // null fails nothing, as in SQL's NOT EXISTS (… AND NOT (filter)).
+  if (nonEmpty(nested)) inner.push(negate ? compileWhereNode(target, whereFalse(tree.nested!), sub) : nested);
 
   lk.n.n += 1;
   const as = `${LOOKUP_PREFIX}${lk.n.n}`;

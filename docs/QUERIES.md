@@ -169,8 +169,12 @@ A `null` value triggers the null-aware path: `IS NULL` on SQL, native
 as SQL does (`NULL <> 'DRAFT'` is not true) and as Prisma does. Before
 2026-12 MongoDB and IndexedDB returned those rows too. To include them, say
 so: `OR: [{ status: { not: 'DRAFT' } }, { status: null }]`. A whole-filter
-`NOT { … }` is a plain negation on MongoDB / IndexedDB and still keeps
-null rows there; on SQL it drops them.
+`NOT { … }` follows SQL too, on every database (since 3.0.0; MongoDB and
+IndexedDB negated plainly before and kept the null rows): a row whose
+compared field is null or missing matches neither the filter nor its `NOT`.
+`NOT { status: 'done', runs: 2 }` still keeps a row with no status and
+`runs: 3`, because `runs = 2` alone makes the AND false. `NOT { status: null }`
+is `status IS NOT NULL`, as written.
 
 `not` also accepts a nested filter object: `{ status: { not: { in: ['DRAFT', 'ARCHIVED'] } } }`.
 That compiles by inverting the inner sub-tree (`NOT (status IN (…))` /
@@ -390,8 +394,8 @@ alone decided). `AND: []` and `NOT: []` add nothing. The IR emits:
 |---|---|---|
 | `AND` of `[a, b]` | `(a AND b)` | `{ $and: [a, b] }` (or flattened if children share no keys) |
 | `OR` of `[a, b]` | `(a OR b)` | `{ $or: [a, b] }` |
-| `NOT` of `a` | `NOT (a)` | `{ $nor: [a] }` |
-| `NOT` of `[a, b]` | `NOT (a AND b)` | `{ $nor: [{ $and: [a, b] }] }` |
+| `NOT` of `a` | `NOT (a)` | `a` is false: `{ $nor: [a] }` with `a`'s field set |
+| `NOT` of `[a, b]` | `NOT (a AND b)` | `{ $or: [NOT a, NOT b] }`, each as above |
 
 Worked example mixing all three — "PUBLISHED posts from this week
 that are either pinned or have over 100 views, but not in the

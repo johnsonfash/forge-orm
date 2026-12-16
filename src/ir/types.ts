@@ -191,7 +191,17 @@ export interface WhereLeaf {
 
 export interface WhereAnd { kind: 'and'; children: WhereTree[] }
 export interface WhereOr  { kind: 'or';  children: WhereTree[] }
-export interface WhereNot { kind: 'not'; child: WhereTree }
+export interface WhereNot {
+  kind: 'not';
+  child: WhereTree;
+  /**
+   * A two-valued negation: true wherever `child` is not true, nulls included.
+   * Without it, NOT follows SQL: true only where `child` is false, so a row
+   * whose compared field is null matches neither the filter nor its NOT.
+   * Only `notFalse` (ir/sql-not.ts) sets it, for databases with no NULL logic.
+   */
+  plain?: boolean;
+}
 
 // Relation filter. `nested` recurses with the target model's where tree.
 export interface WhereRelation {

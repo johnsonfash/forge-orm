@@ -271,7 +271,7 @@ async function resolveRelationFilters(model: ModelDef<any>, tree: WhereTree, opt
     case 'or':
       return { kind: tree.kind, children: await Promise.all(tree.children.map((c) => resolveRelationFilters(model, c, opts))) };
     case 'not':
-      return { kind: 'not', child: await resolveRelationFilters(model, tree.child, opts) };
+      return { ...tree, child: await resolveRelationFilters(model, tree.child, opts) };
     case 'leaf':
       return tree;
     case 'relation':
@@ -311,7 +311,7 @@ async function resolveRelationFilters(model: ModelDef<any>, tree: WhereTree, opt
   // "No matching related row" includes rows with no link at all: a NOT
   // around IN keeps them (notIn now skips nulls, as on SQL).
   const leaf: WhereTree = { kind: 'leaf', field: parentField, op: 'in', value: values };
-  return found ? leaf : { kind: 'not', child: leaf };
+  return found ? leaf : { kind: 'not', child: leaf, plain: true };
 }
 
 // The values of the parent fields the negative relation filters join on, over
