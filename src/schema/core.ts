@@ -754,6 +754,15 @@ type FieldUpdateValue<X> = X extends Field<infer T, any>
               set?: T;
               unset?: true;
             }
+          : [NonNullable<T>] extends [Date]
+            ? {
+                /** Write the date only if it is later than what is stored (a watermark). */
+                max?: Date | string;
+                /** Write the date only if it is earlier than what is stored. */
+                min?: Date | string;
+                set?: T | null;
+                unset?: true;
+              }
           : [ElementOf<T>] extends [never]
             ? { set?: T | null; unset?: true }
             : {
