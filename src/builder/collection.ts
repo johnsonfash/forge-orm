@@ -58,7 +58,7 @@ import { CREATED_FLAG, type RowLockSpec, type UpdateNode } from '../ir/types';
 import { rowLockSql, rowLockUnsupported } from '../adapters/row-lock';
 import { applyListEdits } from '../ir/list-items';
 import { buildOrderBy } from '../ir/build/orderby';
-import { compositeUnique } from '../ir/build/where';
+import { compositeUnique, declaredUniqueSets } from '../ir/build/where';
 import type { UpdateDataFragment } from '../ir/build/data';
 import { stripKeys, withJoinKeys } from '../ir/hydrate-many';
 import type { Adapter } from '../adapters/types';
@@ -242,7 +242,7 @@ export class CollectionWrapper<
     const keys = new Set<string>(CollectionWrapper._whereOps);
     for (const fieldName of Object.keys(model.fields)) keys.add(fieldName);
     for (const rel of Object.keys(model.relations())) keys.add(rel);
-    for (const cols of model.uniques ?? []) keys.add(cols.join('_'));
+    for (const cols of declaredUniqueSets(model)) keys.add(cols.join('_'));
     CollectionWrapper._allowedKeysCache.set(model as object, keys);
     return keys;
   }
@@ -1239,10 +1239,7 @@ export class CollectionWrapper<
     for (const [n, fd] of Object.entries(this.model.fields) as Array<[string, any]>) {
       if (fd.kind === 'id' || fd.unique) sets.push([n]);
     }
-    for (const cols of this.model.uniques ?? []) if (cols.length) sets.push(cols);
-    for (const idx of (this.model.indexes ?? []) as any[]) {
-      if (idx.unique && !idx.where && !idx.partialFilterExpression && !idx.expression && idx.keys) sets.push(Object.keys(idx.keys));
-    }
+    sets.push(...declaredUniqueSets(this.model));
     return sets;
   }
 

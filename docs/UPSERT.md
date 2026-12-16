@@ -144,7 +144,13 @@ await db.providerEvent.upsert({
 
 The compound form uses the synthesized key name forge generates from
 the `uniques: [['provider', 'event_id']]` declaration — `<col1>_<col2>`
-joined with an underscore. See
+joined with an underscore. A unique index declared as
+`indexes: [{ keys: { provider: 1, event_id: 1 }, unique: true }]` gets
+the same name and works the same way in `upsert`, `findUnique` and every
+other `where` (since 3.0.1; before, the name was unknown there and
+`upsert` refused it). A partial unique index (`where` /
+`partialFilterExpression`) or an expression index does not: it does not
+make the columns unique for every row. See
 [`docs/INDEXES.md`](./INDEXES.md#auto-name-convention) for the naming
 rules and how to override them.
 

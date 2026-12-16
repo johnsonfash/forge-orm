@@ -17,7 +17,22 @@ const Counter = model('uw_counters', {
   n: f.int().default(0),
   note: f.string().optional(),
 }, { uniques: [['provider', 'event_id']] });
-const schema = { user: User, counter: Counter };
+// The same composite unique declared as a unique index: it gets the same
+// `owner_kind` selector name and upsert accepts it.
+const Slot = model('uw_slots', {
+  id: f.id({ type: 'string' }),
+  owner: f.string(),
+  kind: f.string(),
+  n: f.int().default(0),
+}, { indexes: [{ keys: { owner: 1, kind: 1 }, unique: true }] });
+// A partial unique index does not make the columns unique for every row.
+const Draft = model('uw_drafts', {
+  id: f.id({ type: 'string' }),
+  owner: f.string(),
+  kind: f.string(),
+  live: f.int().default(1),
+}, { indexes: [{ keys: { owner: 1, kind: 1 }, unique: true, where: 'live = 1', partialFilterExpression: { live: 1 } }] });
+const schema = { user: User, counter: Counter, slot: Slot, draft: Draft };
 
 const engines: Array<[string, () => Promise<LiveDb | null>]> = [
   ['sqlite', () => openSqlite(schema)],
@@ -37,6 +52,7 @@ describe.each(engines)('upsert where on %s', (name, open) => {
     if (!live) return;
     await live.db.user.deleteMany({});
     await live.db.counter.deleteMany({});
+    await live.db.slot.deleteMany({});
     await live.db.user.create({ data: { id: 'u1', email: 'a@x', name: 'A' } });
     await live.db.user.create({ data: { id: 'u2', email: 'b@x', name: 'B' } });
   });
@@ -78,6 +94,47 @@ describe.each(engines)('upsert where on %s', (name, open) => {
     const second = await up('second');
     expect([second.n, second.note]).toEqual([1, 'second']);
     expect(await live.db.counter.count()).toBe(1);
+  });
+
+  it('a unique declared in indexes gets the composite selector, for upsert and findUnique', async () => {
+    if (!live) return;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const up = () => live!.db.slot.upsert({
+        where: { owner_kind: { owner: 'o1', kind: 'k' } },
+        create: { id: 's1', owner: 'o1', kind: 'k' },
+        update: { n: { increment: 1 } },
+      });
+      expect((await up()).n).toBe(0);
+      expect((await up()).n).toBe(1);
+      expect(await live.db.slot.count()).toBe(1);
+      const found = await live.db.slot.findUnique({ where: { owner_kind: { owner: 'o1', kind: 'k' } } });
+      expect(found?.id).toBe('s1');
+      const many = await live.db.slot.findMany({ where: { owner_kind: { owner: 'o1', kind: 'k' } } });
+      expect(many.map((r: any) => r.id)).toEqual(['s1']);
+      expect(warn.mock.calls.map((c) => String(c[0])).join('\n')).not.toMatch(/unknown where key/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('a partial unique index is not a unique key for upsert', async () => {
+    if (!live) return;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(live.db.draft.upsert({
+        where: { owner_kind: { owner: 'o1', kind: 'k' } },
+        create: { id: 'd1', owner: 'o1', kind: 'k' },
+        update: {},
+      })).rejects.toThrow(/pins a unique key|unknown where key/);
+      await expect(live.db.draft.upsert({
+        where: { owner: 'o1', kind: 'k' },
+        create: { id: 'd1', owner: 'o1', kind: 'k' },
+        update: {},
+      })).rejects.toThrow(/pins a unique key/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('an existing row is updated', async () => {

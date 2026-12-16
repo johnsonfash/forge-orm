@@ -20,7 +20,7 @@ import { schema } from '../../schema';
 import { PostgresDialect, type Dialect } from './dialect';
 import { multiPolygonBbox } from '../shared/wkt';
 import { softDeleteField } from '../../ir/build/soft-delete';
-import { unknownTargetError } from '../../ir/build/where';
+import { declaredUniqueSets, unknownTargetError } from '../../ir/build/where';
 import { hasFallbackGeo } from '../shared/haversine';
 import { jsonPathSpec } from '../json-path-spec';
 import { aggRef, groupAggs, type AggBucket, type AggEntry } from '../../ir/group-aggs';
@@ -1419,7 +1419,7 @@ function pinsOneRow(m: ModelDef<any>, tree: WhereTree | undefined): boolean {
     const fd = m.fields[f] as FieldDef | undefined;
     if (fd && (fd.kind === 'id' || fd.unique)) return true;
   }
-  return (m.uniques ?? []).some((cols) => cols.length > 0 && cols.every((c) => eq.has(c)));
+  return declaredUniqueSets(m).some((cols) => cols.every((c) => eq.has(c)));
 }
 
 /**

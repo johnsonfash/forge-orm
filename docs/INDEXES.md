@@ -127,6 +127,11 @@ const Slug = model('slugs', {
 });
 ```
 
+Both composite forms give the same `where` selector,
+`{ tenant_id_slug: { tenant_id, slug } }`, for `upsert`, `findUnique`
+and every other read (the `indexes` form since 3.0.1). A partial or
+expression unique index gives none.
+
 All three flow through the same emitter at `src/adapters/<dialect>/ddl.ts`
 (`buildPerFieldUniques`, `buildCompositeUniques`, `buildIndexes`). On SQL
 dialects the per-column form emits an `ALTER TABLE … ADD CONSTRAINT …

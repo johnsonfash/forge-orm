@@ -153,9 +153,36 @@ export function unknownTargetError(model: ModelDef<any>, relation: string, targe
   );
 }
 
-/** The columns of the composite unique named `key` (`a_b` for `uniques: [['a','b']]`). */
+const uniqueSetsCache = new WeakMap<object, string[][]>();
+
+/**
+ * Every column set declared unique across the whole table: `uniques: [...]`
+ * plus `indexes: [{ keys, unique: true }]`. A partial (`where` /
+ * `partialFilterExpression`) or expression unique index is left out: it does
+ * not make the columns unique for every row, so it cannot pin one.
+ */
+export function declaredUniqueSets(model: ModelDef<any>): string[][] {
+  const hit = uniqueSetsCache.get(model as object);
+  if (hit) return hit;
+  const sets: string[][] = [];
+  for (const cols of model.uniques ?? []) if (cols.length) sets.push(cols);
+  for (const idx of model.indexes ?? []) {
+    if (!idx.unique || idx.where || idx.partialFilterExpression || idx.expression || !idx.keys) continue;
+    const keys = Object.entries(idx.keys);
+    if (!keys.length || !keys.every(([c, dir]) => (dir === 1 || dir === -1) && c in model.fields)) continue;
+    const cols = keys.map(([c]) => c);
+    if (!sets.some((s) => s.length === cols.length && s.every((c, i) => c === cols[i]))) sets.push(cols);
+  }
+  uniqueSetsCache.set(model as object, sets);
+  return sets;
+}
+
+/**
+ * The columns of the composite unique named `key` (`a_b` for
+ * `uniques: [['a','b']]` or `indexes: [{ keys: { a: 1, b: 1 }, unique: true }]`).
+ */
 export function compositeUnique(model: ModelDef<any>, key: string): string[] | undefined {
-  return (model.uniques ?? []).find((cols) => cols.length > 1 && cols.join('_') === key);
+  return declaredUniqueSets(model).find((cols) => cols.length > 1 && cols.join('_') === key);
 }
 
 export function buildWhereTree(
