@@ -4,7 +4,7 @@ All notable changes to **forge** (`forge-orm`). Forge is a Prisma-shape
 multi-database wrapper for MongoDB, PostgreSQL, MySQL, SQLite, DuckDB and
 SQL Server — one code path, no codegen, no external query engine.
 
-## Unreleased
+## 3.1.0 - 2026-12-17
 
 UUIDv7 primary keys, and Postgres fixes found porting an application from
 MongoDB.
